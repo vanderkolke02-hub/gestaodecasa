@@ -20,7 +20,7 @@ const LIMITE_BYTES = 15 * 1024 * 1024;
 
 const REGRAS_COMUNS = `
 Responda APENAS com JSON neste formato:
-{"conta":"NOME DO BANCO/CARTÃO","lancamentos":[{"data":"AAAA-MM-DD","descricao":"TEXTO","valor":-123.45}]}
+{"conta":"NOME DO BANCO/CARTÃO","total":1234.56,"lancamentos":[{"data":"AAAA-MM-DD","descricao":"TEXTO","valor":-123.45}]}
 Regras:
 - data: formato AAAA-MM-DD. Se o ano não aparecer na linha, deduza pelo período do documento.
 - descricao: nome do estabelecimento ou histórico como aparece no documento, sem o "R$".
@@ -35,10 +35,12 @@ Extraia cada compra/lançamento da fatura.
 - Compras e tarifas são NEGATIVAS; estornos e créditos são POSITIVOS.
 - NÃO inclua o pagamento da fatura anterior ("PAGAMENTO", "PAGTO FATURA" etc.).
 - Parcelas: mantenha a indicação no fim da descrição, no formato "(3/10)".
+- total: o "total desta fatura" / "valor total a pagar" impresso no documento, como número POSITIVO.
 ${REGRAS_COMUNS}`,
   extrato: `Você é um extrator de dados financeiros. Este PDF é um EXTRATO DE CONTA BANCÁRIA brasileira.
 Extraia cada movimentação (PIX, TED, boletos, débitos, tarifas, salários, rendimentos...).
 - data: a data da movimentação.
+- total: use null (extrato não tem total a pagar).
 ${REGRAS_COMUNS}`,
 };
 
@@ -105,7 +107,7 @@ ${textoPdf}` }],
     if (!ok) return resposta({ erro: `Gemini: ${corpo?.error?.message || 'indisponível agora, tente de novo em instantes'}` }, 502);
 
     const texto = (corpo?.candidates?.[0]?.content?.parts || []).filter((p: { thought?: boolean }) => !p.thought).map((p: { text?: string }) => p.text || '').join('');
-    let lido: { conta?: string; lancamentos?: unknown[] };
+    let lido: { conta?: string; total?: unknown; lancamentos?: unknown[] };
     try {
       lido = JSON.parse(texto.replace(/```json|```/g, '').trim());
     } catch {
@@ -121,7 +123,8 @@ ${textoPdf}` }],
       }))
       .filter((l) => /^\d{4}-\d{2}-\d{2}$/.test(l.data) && Number.isFinite(l.valor) && l.valor !== 0);
 
-    return resposta({ conta: String(lido.conta || ''), lancamentos });
+    const total = Number(lido.total);
+    return resposta({ conta: String(lido.conta || ''), total: Number.isFinite(total) && total > 0 ? total : null, lancamentos });
   } catch (err) {
     return resposta({ erro: `Falha ao ler o PDF: ${(err as Error).message}` }, 500);
   }

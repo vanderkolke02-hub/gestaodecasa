@@ -660,7 +660,8 @@
       ocorrencias[base] = (ocorrencias[base] || 0) + 1;
       return { data: l.data, descricao, valor, ref: `pdf:${base}#${ocorrencias[base]}` };
     }).filter((l) => util.validaISO(l.data) && l.valor);
-    return { formato: 'pdf', linhas };
+    const total = Number(data && data.total);
+    return { formato: 'pdf', linhas, total: Number.isFinite(total) && total > 0 ? Math.round(total * 100) : null };
   }
 
   async function analisarExtrato(form) {
@@ -679,7 +680,7 @@
         try {
           const lido = await lerPdfComIA(arquivo, conta && conta.tipo === 'cartao' ? 'fatura' : 'extrato');
           if (!lido.linhas.length) { ctx.toast('A IA não encontrou lançamentos nesse PDF.'); return; }
-          estado.conc = { contaId, nome: arquivo.name, formato: 'pdf', brutas: lido.linhas, inverter: false };
+          estado.conc = { contaId, nome: arquivo.name, formato: 'pdf', brutas: lido.linhas, inverter: false, totalDocumento: lido.total };
           recalcularConciliacao();
           render(false);
           ctx.viewport.scrollTop = 0;
@@ -1271,10 +1272,41 @@
           ${tile('Novos no extrato', r.novos.length, `${selecionados} selecionado${selecionados === 1 ? '' : 's'} para importar`, 'hc-accent-text')}
           ${tile('Sem correspondência', r.semPar.length, 'Pendentes do período fora do extrato', r.semPar.length ? 'text-amber-300' : 'text-white')}
         </div>
+        ${htmlTotaisConciliacao(c, conta)}
       </section>
       ${secNovos}
       ${secEncontrados}
       ${secSemPar}`;
+  }
+
+  /** Soma do que foi lido do arquivo, para conferir com o total da fatura/extrato. */
+  function htmlTotaisConciliacao(c, conta) {
+    const saidas = c.linhas.filter((l) => l.valor < 0).reduce((s, l) => s - l.valor, 0);
+    const entradas = c.linhas.filter((l) => l.valor > 0).reduce((s, l) => s + l.valor, 0);
+    const cartao = conta && conta.tipo === 'cartao';
+    const liquido = saidas - entradas; // no cartão: quanto a fatura soma
+    const selecionados = [...c.selecionados].map((i) => c.linhas[i]).filter(Boolean);
+    const somaSel = selecionados.reduce((s, l) => s + l.valor, 0);
+    let comparacao = '';
+    if (c.totalDocumento) {
+      const lido = cartao ? liquido : entradas - saidas;
+      const diferenca = Math.abs(Math.abs(lido) - c.totalDocumento);
+      comparacao = diferenca <= 1
+        ? `<div class="mt-3 p-3 rounded-xl bg-emerald-400/10 border border-emerald-400/25 text-xs text-emerald-200">✓ Bate com o total do documento: <b class="hc-money">${brl(c.totalDocumento)}</b></div>`
+        : `<div class="mt-3 p-3 rounded-xl bg-amber-400/10 border border-amber-400/25 text-xs text-amber-100 leading-relaxed">Total do documento: <b class="hc-money">${brl(c.totalDocumento)}</b> · diferença de <b class="hc-money">${brl(diferenca)}</b>. Pode ser saldo anterior, encargos, IOF ou algum lançamento que a leitura não pegou — confira a lista abaixo.</div>`;
+    }
+    return `
+      <div class="mt-4 p-4 rounded-2xl bg-white/[0.03] border border-white/10">
+        <div class="flex flex-wrap items-baseline justify-between gap-2">
+          <span class="text-xs text-white/60">${cartao ? 'Total da fatura lido' : 'Resultado do período lido'}</span>
+          <b class="hc-money text-xl text-white">${brl(cartao ? liquido : entradas - saidas)}</b>
+        </div>
+        <div class="text-[11px] text-white/50 mt-1">
+          ${cartao ? `${brl(saidas)} em compras${entradas ? ` − ${brl(entradas)} em estornos/créditos` : ''}` : `${brl(entradas)} de entradas − ${brl(saidas)} de saídas`}
+          · ${plural(c.linhas.length, 'lançamento', 'lançamentos')}${selecionados.length ? ` · selecionados para importar: <span class="hc-money">${brl(Math.abs(somaSel))}</span>` : ''}
+        </div>
+        ${comparacao}
+      </div>`;
   }
 
   /* ---------- Aba: Contas e cadastros ---------- */
