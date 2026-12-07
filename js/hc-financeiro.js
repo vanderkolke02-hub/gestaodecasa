@@ -648,7 +648,7 @@
     if (error) {
       let msg = '';
       try { msg = (await error.context.json()).erro; } catch (e) { /* sem corpo */ }
-      if (!msg && /not found|404/i.test(String(error.message))) msg = 'A função de leitura de PDF ainda não foi instalada no Supabase.';
+      if (!msg && ((error.context && error.context.status === 404) || /not found|404/i.test(String(error.message)))) msg = 'A função de leitura de PDF ainda não foi instalada no Supabase.';
       throw new Error(msg || 'Não consegui ler o PDF agora. Tente de novo em instantes.');
     }
     if (data && data.erro) throw new Error(data.erro);
