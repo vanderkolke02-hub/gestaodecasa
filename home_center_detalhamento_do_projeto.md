@@ -194,8 +194,17 @@ Permite ajustar o visual diretamente na ferramenta com salvamento automático (`
 | `js/hc-financeiro.js` | Módulo Financeiro completo (Onda 1). |
 | `js/hc-cofre.js` | Cofre de Documentos + Radar de Vencimentos (Onda 1). |
 
-* **Persistência atual:** `localStorage` do navegador (chave `home_center_dados_v1`) para os dados, e **IndexedDB** (banco `home_center_arquivos`) para os arquivos do Cofre, já que o localStorage só comporta ~5 MB. Há exportação/restauração de backup em JSON (o do Financeiro leva os dados; o do Cofre leva os arquivos junto). A escolha do banco definitivo (Supabase × criptografia local) **ficou para depois**; quando decidida, só `HC.store` muda — as telas continuam iguais.
-* **Visibilidade:** perfil **Casal** vê apenas o escopo compartilhado; **Perfil 1/2** veem o próprio escopo + o do casal. Por enquanto é filtro de interface (sem autenticação real); a garantia por linha virá com o banco.
+| `js/hc-config.js` | Endereço e chave **anon** do Supabase. Vazio = modo local. **Nunca** a chave `service_role`. |
+| `js/hc-nuvem.js` | Modo nuvem: login (Supabase Auth), família/convite, sincronização do `HC.store` com o Postgres, tempo real e arquivos do Cofre no Storage. |
+| `supabase/schema.sql` | Banco completo (tabelas, regras RLS, funções de família/convite, bucket `cofre`, realtime). Roda uma vez no SQL Editor; pode rodar de novo sem estragar nada. |
+
+* **Dois modos.** Com `hc-config.js` vazio o app funciona como protótipo local: `localStorage` (`home_center_dados_v1`) + IndexedDB (`home_center_arquivos`) e o login é ilustrativo. Preenchido, liga o **modo nuvem (Supabase)** — as telas são as mesmas; só `HC.store` passa a sincronizar e `HC.arquivos` passa a usar o Storage.
+* **Login real:** cada pessoa entra com o **próprio e-mail e senha** (criar login, confirmar e-mail, esqueci a senha, "lembrar de mim").
+* **Família:** o primeiro a entrar cria a família e vira **titular** (perfil 1). Em *Perfis* ele convida a outra pessoa pelo e-mail; ela cria o login com esse e-mail, confirma e entra direto na família como **membro** (perfil 2). Os nomes dos perfis vêm do nome de cada um.
+* **Privacidade garantida pelo banco (RLS):** todo registro (contas, entidades, lançamentos, documentos e arquivos) é do **casal** ou **pessoal**. O pessoal só o dono vê — **nem o titular vê o pessoal do outro**. O do casal os dois veem e editam. Cada um entra no "Meu espaço" (seu + casal) ou em "Só o casal".
+* **Tempo real:** o que um lança aparece na tela do outro em segundos. Gravações vão em lote (~0,5 s) e, se a internet cair, são tentadas de novo.
+* **Migração:** em *Perfis → Minha conta*, "Trazer para a nuvem" copia os dados do modo local deste navegador (o do casal e o do seu perfil; o pessoal do outro perfil fica de fora).
+* **Configuração do Supabase (uma vez):** criar o projeto (região São Paulo) → SQL Editor → rodar `supabase/schema.sql` → Authentication → URL Configuration: *Site URL* e *Redirect URLs* = endereço do GitHub Pages (e `http://localhost:5500` para testes) → manter **Confirm email** ligado (o convite só é aceito com e-mail confirmado) → colar Project URL e chave anon em `js/hc-config.js`.
 
 ### 8.2 Financeiro — entregue (Onda 1, parte 1)
 * **Lançamento rápido em linguagem natural:** "mercado 230,50 ontem cartão", "+ salário 6.500 dia 5" → interpreta valor, data, conta, escopo (casal/pessoal), categoria (palavras-chave + aprendizado com as correções) e vínculo automático com entidade (combustível → carro, ração → pet, energia → casa).
@@ -216,5 +225,5 @@ Permite ajustar o visual diretamente na ferramenta com salvamento automático (`
 
 ### 8.4 Próximo passo
 1. Usar Financeiro + Cofre com dados reais por alguns dias e anotar ajustes (categorias, tipos de documento, avisos).
-2. Decidir a persistência (Supabase × local criptografado). Com Supabase, mudam só `HC.store` (dados) e `HC.arquivos` (Storage privado); as telas continuam iguais. É pré-requisito da captura automática (Android/iOS) e da leitura de documentos por IA.
+2. Ligar o Supabase (seção 8.1), criar os dois logins e trazer os dados locais. Com a nuvem no ar, abre caminho para a captura automática (Android/iOS) e a leitura de documentos por IA.
 3. Onda 2: Compras (NFC-e) + Planos & Projetos.

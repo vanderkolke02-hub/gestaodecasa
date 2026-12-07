@@ -1577,7 +1577,16 @@
                 Lembrar de mim
               </span>
             </label>
+            <button type="button" id="btn-forgot" class="hidden text-xs sm:text-[13px] text-white/70 hover:text-hc-cyan transition-colors cursor-pointer underline decoration-white/25 underline-offset-4">
+              Esqueci a senha
+            </button>
           </div>
+
+          <!-- Sessão já aberta neste aparelho (modo nuvem) -->
+          <p id="login-sessao" class="hidden text-xs text-white/70 -mt-1"></p>
+
+          <!-- Erro de login (modo nuvem) -->
+          <p id="login-erro" class="hidden text-xs text-rose-300 -mt-1" role="alert"></p>
 
           <!-- Botão Principal Entrar -->
           <div class="stagger-item stagger-6 pt-1">
@@ -1598,7 +1607,7 @@
         <!-- Link discreto inferior -->
         <div class="stagger-item stagger-7 mt-5 text-center">
           <p class="text-xs sm:text-[13px] text-white/65">
-            Não tem uma conta?
+            <span id="signup-prompt">Não tem uma conta?</span>
             <button
               type="button"
               id="btn-signup"
@@ -1698,6 +1707,18 @@
         </div>
 
       </div>
+    </section>
+
+    <!-- ====================================================================
+         CARD DA NUVEM: criar acesso, recuperar senha, nova senha, criar família
+         (conteúdo montado pelo script; só existe no modo nuvem)
+         ==================================================================== -->
+    <section
+      id="cloud-card"
+      class="glass-card w-full max-w-[410px] px-7 py-8 sm:px-9 sm:py-10 hidden"
+      aria-live="polite"
+    >
+      <div id="cloud-card-body" class="relative z-10"></div>
     </section>
 
   </main>
@@ -2046,7 +2067,11 @@
   <!-- ======================================================================
        NÚCLEO DE DADOS E MÓDULOS FUNCIONAIS (carregados antes do app shell)
        ====================================================================== -->
+  <!-- Nuvem (Supabase): biblioteca oficial + configuração do projeto -->
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script src="js/hc-config.js"></script>
   <script src="js/hc-core.js"></script>
+  <script src="js/hc-nuvem.js"></script>
   <script src="js/hc-financeiro.js"></script>
   <script src="js/hc-cofre.js"></script>
 
@@ -3213,9 +3238,16 @@
       const welcomeUserLabel = document.getElementById('welcome-user-label');
       const btnBackLogin = document.getElementById('btn-back-login');
 
+      // Modo nuvem = js/hc-config.js preenchido (login real por e-mail, dados no Supabase)
+      const modoNuvem = Boolean(window.HC && window.HC.nuvem && window.HC.nuvem.ativo);
+
       loginForm.addEventListener('submit', (e) => {
         e.preventDefault();
         if (isTransitioning) return;
+        if (modoNuvem) {
+          entrarNaNuvem();
+          return;
+        }
 
         const rawUser = (usernameInput.value || '').trim();
         const displayUser = rawUser ? rawUser.split('@')[0] : 'Casal';
@@ -3251,6 +3283,10 @@
       }
 
       btnSignup.addEventListener('click', () => {
+        if (modoNuvem) {
+          mostrarCloud('cadastro');
+          return;
+        }
         showToast('Modo familiar privado ativo — clique em "Entrar" para testar o acesso.');
       });
 
@@ -3580,6 +3616,11 @@
         }
 
         if (currentModule === 'perfis') {
+          if (modoNuvem && window.HC.nuvem.contexto && window.HC.nuvem.contexto.membro) {
+            moduleViewport.innerHTML = buildFamilyView();
+            bindFamilyEvents();
+            return;
+          }
           moduleViewport.innerHTML = buildProfilesView();
           bindProfilesEvents();
           return;
@@ -4416,7 +4457,10 @@
 
       sidebarLogoBtn.addEventListener('click', () => renderModule('home'));
       btnOpenDesignStudio.addEventListener('click', () => renderModule('configuracoes'));
-      btnAppLogout.addEventListener('click', exitAppShellToLogin);
+      btnAppLogout.addEventListener('click', () => {
+        if (modoNuvem) sairDaNuvem();
+        else exitAppShellToLogin();
+      });
 
       btnQuickApp.addEventListener('click', () => {
         enterAppShell(designConfig.activeProfile || 'casal', 'home');
@@ -4431,7 +4475,8 @@
 
       // Alternar escopo rápido na Topbar
       btnCycleProfile.addEventListener('click', () => {
-        const order = ['casal', 'perfil1', 'perfil2'];
+        // Na nuvem cada pessoa alterna só entre o próprio espaço e a visão do casal
+        const order = modoNuvem && window.HC.store.slotSessao ? [window.HC.store.slotSessao, 'casal'] : ['casal', 'perfil1', 'perfil2'];
         const nextIdx = (order.indexOf(designConfig.activeProfile) + 1) % order.length;
         designConfig.activeProfile = order[nextIdx];
         saveDesignConfig();
@@ -4454,6 +4499,491 @@
       // Dados alterados (nesta ou em outra aba) → atualiza o badge de pendentes
       if (temDados()) {
         window.HC.store.aoMudar(atualizarBadges);
+      }
+
+      /* ====================================================================
+         9. NUVEM (SUPABASE): LOGIN REAL, FAMÍLIA E CONVITE
+         Só roda com js/hc-config.js preenchido. Sem ele, tudo acima segue
+         no modo local (protótipo).
+         ==================================================================== */
+      const cloudCard = document.getElementById('cloud-card');
+      const cloudBody = document.getElementById('cloud-card-body');
+      const loginErro = document.getElementById('login-erro');
+      const loginSessao = document.getElementById('login-sessao');
+      const btnForgot = document.getElementById('btn-forgot');
+      const btnText = document.getElementById('btn-text');
+      const rememberInput = document.getElementById('remember');
+      const passwordWrap = passwordInput.closest('.stagger-item');
+      const CHAVE_NAO_LEMBRAR = 'home_center_nao_lembrar';
+      let sessaoEmail = null; // sessão já aberta neste aparelho
+
+      const escH = (v) => String(v == null ? '' : v).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+      function mostrarErroLogin(msg) {
+        loginErro.textContent = msg || '';
+        loginErro.classList.toggle('hidden', !msg);
+      }
+
+      function botaoEntrarOcupado(sim, texto) {
+        btnSubmit.disabled = sim;
+        btnText.textContent = sim ? texto : 'Entrar';
+      }
+
+      function aplicarSessaoNoLogin(email) {
+        sessaoEmail = email;
+        if (email) {
+          usernameInput.value = email;
+          usernameInput.readOnly = true;
+          passwordWrap.classList.add('hidden');
+          loginSessao.innerHTML = `Conectado como <b class="text-white">${escH(email)}</b> · <button type="button" id="btn-trocar-conta" class="underline underline-offset-4 hover:text-hc-cyan cursor-pointer">trocar de conta</button>`;
+          loginSessao.classList.remove('hidden');
+          loginSessao.querySelector('#btn-trocar-conta').addEventListener('click', async () => {
+            await window.HC.nuvem.sair().catch(() => {});
+            aplicarSessaoNoLogin(null);
+          });
+        } else {
+          usernameInput.readOnly = false;
+          usernameInput.value = '';
+          passwordInput.value = '';
+          passwordWrap.classList.remove('hidden');
+          loginSessao.classList.add('hidden');
+        }
+      }
+
+      async function entrarNaNuvem() {
+        const email = usernameInput.value.trim();
+        const senha = passwordInput.value;
+        if (!sessaoEmail && (!email || !senha)) {
+          mostrarErroLogin('Informe seu e-mail e sua senha.');
+          return;
+        }
+        mostrarErroLogin('');
+        botaoEntrarOcupado(true, 'Entrando…');
+        try {
+          if (!sessaoEmail) await window.HC.nuvem.entrar(email, senha);
+          try {
+            if (rememberInput.checked) localStorage.removeItem(CHAVE_NAO_LEMBRAR);
+            else localStorage.setItem(CHAVE_NAO_LEMBRAR, '1');
+          } catch (err) { /* sem localStorage */ }
+          botaoEntrarOcupado(false);
+          await seguirParaFamilia(loginCard);
+        } catch (err) {
+          mostrarErroLogin(err.message);
+        } finally {
+          botaoEntrarOcupado(false);
+        }
+      }
+
+      /** Depois do login: entra na família (aceitando convite) ou pede para criar uma. */
+      async function seguirParaFamilia(deCard) {
+        const r = await window.HC.nuvem.abrirFamilia();
+        if (r === 'sem-familia') {
+          mostrarCloud('familia', deCard);
+          return;
+        }
+        prepararBoasVindas();
+        if (deCard === loginCard) startCinemaLoginSequence(btnSubmit);
+        else transitionBackToCard(deCard, welcomeCard);
+      }
+
+      function sincronizarNomesPerfis() {
+        const n = window.HC.nuvem;
+        designConfig.profile1Name = n.nomeDoSlot('perfil1') || 'Perfil 1';
+        designConfig.profile2Name = n.nomeDoSlot('perfil2') || 'Perfil 2';
+        saveDesignConfig();
+        applyDesignTokens();
+      }
+
+      function prepararBoasVindas() {
+        const c = window.HC.nuvem.contexto;
+        const slot = c.membro.slot;
+        if (![slot, 'casal'].includes(designConfig.activeProfile)) designConfig.activeProfile = slot;
+        sincronizarNomesPerfis();
+        welcomeUserLabel.textContent = `Olá, ${c.membro.nome}! Família ${c.familia.nome}. Entre no seu espaço (o seu + o do casal) ou só na visão do casal.`;
+        const botoes = document.querySelectorAll('.profile-pick-btn[data-enter-profile]');
+        botoes.forEach((b) => b.classList.toggle('hidden', !(b.dataset.enterProfile === 'casal' || b.dataset.enterProfile === slot)));
+        const grade = botoes[0] && botoes[0].parentElement;
+        if (grade) { grade.classList.remove('grid-cols-3'); grade.classList.add('grid-cols-2'); }
+      }
+
+      async function sairDaNuvem() {
+        try { await window.HC.nuvem.sair(); } catch (err) { /* já saiu */ }
+        aplicarSessaoNoLogin(null);
+        exitAppShellToLogin();
+        showToast('Você saiu do Home Center neste aparelho.');
+      }
+
+      /* ---------- Card da nuvem (cadastro, senha, família) ---------- */
+      const campoCloud = (id, tipo, rotulo, auto, valor) => `
+        <div>
+          <label for="${id}" class="block text-[11px] text-white/60 mb-1.5">${rotulo}</label>
+          <div class="hc-input-wrap">
+            <input id="${id}" name="${id}" type="${tipo}" autocomplete="${auto}" class="hc-input" value="${escH(valor || '')}">
+          </div>
+        </div>`;
+
+      const cabecalhoCloud = (titulo, texto) => `
+        <div class="mb-6">
+          <div class="font-brand font-bold text-[11px] tracking-[0.2em] text-white/80 mb-3">HOME <span class="text-hc-cyan">CENTER</span></div>
+          <h1 class="text-2xl sm:text-[28px] font-bold text-white tracking-tight leading-tight">${titulo}</h1>
+          ${texto ? `<p class="text-xs sm:text-sm text-white/70 mt-2 leading-relaxed">${texto}</p>` : ''}
+        </div>`;
+
+      const botaoPrincipal = (texto) => `
+        <button type="submit" class="hc-btn-primary w-full py-3.5 px-6 text-sm sm:text-[15px] font-semibold tracking-wide cursor-pointer flex items-center justify-center gap-2" data-cloud-enviar>
+          <span class="relative z-10">${texto}</span>
+        </button>`;
+
+      const linkCloud = (texto, acao) => `<button type="button" class="text-xs text-white/70 hover:text-hc-cyan underline underline-offset-4 decoration-white/25 cursor-pointer" data-cloud-acao="${acao || 'voltar'}">${texto || 'Voltar para o login'}</button>`;
+
+      function htmlCloud(tipo, extra) {
+        const c = window.HC.nuvem.contexto;
+        const erro = '<p class="hidden text-xs text-rose-300" data-cloud-erro role="alert"></p>';
+        if (tipo === 'cadastro') {
+          return `${cabecalhoCloud('Criar meu login', 'Cada pessoa da família tem o próprio e-mail e senha. Se você recebeu um convite, use <b class="text-white">o mesmo e-mail do convite</b>.')}
+            <form id="cloud-form" class="space-y-4" novalidate>
+              ${campoCloud('c-nome', 'text', 'Seu nome', 'name', '')}
+              ${campoCloud('c-email', 'email', 'E-mail', 'email', usernameInput.readOnly ? '' : usernameInput.value)}
+              ${campoCloud('c-senha', 'password', 'Senha (mínimo 6 caracteres)', 'new-password', '')}
+              ${campoCloud('c-senha2', 'password', 'Repita a senha', 'new-password', '')}
+              ${erro}
+              ${botaoPrincipal('Criar login')}
+            </form>
+            <div class="mt-5 text-center">${linkCloud('Já tenho login')}</div>`;
+        }
+        if (tipo === 'recuperar') {
+          return `${cabecalhoCloud('Esqueci a senha', 'Enviamos um link para o seu e-mail. Abra-o neste aparelho para criar uma senha nova.')}
+            <form id="cloud-form" class="space-y-4" novalidate>
+              ${campoCloud('c-email', 'email', 'E-mail', 'email', usernameInput.value)}
+              ${erro}
+              ${botaoPrincipal('Enviar link')}
+            </form>
+            <div class="mt-5 text-center">${linkCloud()}</div>`;
+        }
+        if (tipo === 'nova-senha') {
+          return `${cabecalhoCloud('Nova senha', 'Escolha a nova senha do seu login.')}
+            <form id="cloud-form" class="space-y-4" novalidate>
+              ${campoCloud('c-senha', 'password', 'Nova senha (mínimo 6 caracteres)', 'new-password', '')}
+              ${campoCloud('c-senha2', 'password', 'Repita a nova senha', 'new-password', '')}
+              ${erro}
+              ${botaoPrincipal('Salvar e entrar')}
+            </form>`;
+        }
+        if (tipo === 'familia') {
+          const email = c && c.user ? c.user.email : '';
+          const nome = c && c.user && c.user.user_metadata ? c.user.user_metadata.nome || '' : '';
+          return `${cabecalhoCloud('Sua família', `Você entrou como <b class="text-white">${escH(email)}</b> e ainda não faz parte de nenhuma família.`)}
+            <div class="p-3.5 rounded-2xl bg-white/[0.04] border border-white/10 text-xs text-white/70 leading-relaxed mb-5">
+              <b class="text-white">Foi convidado?</b> Peça para quem convidou conferir se o convite foi para <b class="text-white">${escH(email)}</b> e toque em <i>Verificar convite</i>.
+            </div>
+            <form id="cloud-form" class="space-y-4" novalidate>
+              ${campoCloud('c-familia', 'text', 'Nome da família', 'off', '')}
+              ${campoCloud('c-nome', 'text', 'Seu nome', 'name', nome)}
+              ${erro}
+              ${botaoPrincipal('Criar família (sou o titular)')}
+            </form>
+            <div class="mt-5 flex items-center justify-center gap-4">
+              ${linkCloud('Verificar convite', 'verificar')}
+              ${linkCloud('Sair', 'sair')}
+            </div>`;
+        }
+        // Mensagem simples (e-mail enviado, confirme o cadastro...)
+        return `${cabecalhoCloud(extra.titulo, extra.texto)}
+          <div class="text-center">${linkCloud(extra.botao || 'Voltar para o login')}</div>`;
+      }
+
+      function mostrarCloud(tipo, deCard, extra) {
+        cloudBody.innerHTML = htmlCloud(tipo, extra);
+        ligarCloud(tipo);
+        const visivel = deCard || [loginCard, welcomeCard, cloudCard].find((card) => !card.classList.contains('hidden'));
+        if (!visivel || visivel === cloudCard) {
+          revealCard(cloudCard);
+        } else {
+          transitionBackToCard(visivel, cloudCard);
+        }
+        setTimeout(() => {
+          const primeiro = cloudBody.querySelector('input');
+          if (primeiro) primeiro.focus();
+        }, 450);
+      }
+
+      function voltarAoLogin() {
+        transitionBackToCard(cloudCard, loginCard);
+      }
+
+      function ligarCloud(tipo) {
+        const form = cloudBody.querySelector('#cloud-form');
+        const valor = (id) => (cloudBody.querySelector(`#${id}`) || {}).value || '';
+        const erro = cloudBody.querySelector('[data-cloud-erro]');
+        const falha = (msg) => {
+          if (!erro) { showToast(msg); return; }
+          erro.textContent = msg;
+          erro.classList.remove('hidden');
+        };
+
+        cloudBody.querySelectorAll('[data-cloud-acao]').forEach((b) => b.addEventListener('click', async () => {
+          const acao = b.dataset.cloudAcao;
+          if (acao === 'voltar') voltarAoLogin();
+          if (acao === 'sair') {
+            await window.HC.nuvem.sair().catch(() => {});
+            aplicarSessaoNoLogin(null);
+            voltarAoLogin();
+          }
+          if (acao === 'verificar') {
+            try {
+              const r = await window.HC.nuvem.abrirFamilia();
+              if (r === 'sem-familia') { falha('Ainda não há convite para este e-mail.'); return; }
+              prepararBoasVindas();
+              transitionBackToCard(cloudCard, welcomeCard);
+            } catch (err) { falha(err.message); }
+          }
+        }));
+
+        if (!form) return;
+        form.addEventListener('submit', async (e) => {
+          e.preventDefault();
+          if (erro) erro.classList.add('hidden');
+          const botao = form.querySelector('[data-cloud-enviar]');
+          botao.disabled = true;
+          try {
+            if (tipo === 'cadastro') {
+              const nome = valor('c-nome').trim();
+              const email = valor('c-email').trim();
+              if (!nome || !email) throw new Error('Preencha seu nome e e-mail.');
+              if (valor('c-senha').length < 6) throw new Error('A senha precisa ter pelo menos 6 caracteres.');
+              if (valor('c-senha') !== valor('c-senha2')) throw new Error('As senhas não são iguais.');
+              const r = await window.HC.nuvem.cadastrar(nome, email, valor('c-senha'));
+              if (r.confirmar) {
+                mostrarCloud('mensagem', cloudCard, {
+                  titulo: 'Confirme seu e-mail',
+                  texto: `Enviamos um link para <b class="text-white">${escH(email)}</b>. Abra o e-mail (veja também o spam), toque no link e depois entre aqui com seu e-mail e senha.`,
+                });
+                return;
+              }
+              const u = await window.HC.nuvem.usuarioAtual();
+              if (u) aplicarSessaoNoLogin(u.email);
+              await seguirParaFamilia(cloudCard);
+            } else if (tipo === 'recuperar') {
+              const email = valor('c-email').trim();
+              if (!email) throw new Error('Informe seu e-mail.');
+              await window.HC.nuvem.recuperarSenha(email);
+              mostrarCloud('mensagem', cloudCard, {
+                titulo: 'Veja seu e-mail',
+                texto: `Se existe um login com <b class="text-white">${escH(email)}</b>, enviamos um link para criar uma senha nova. Abra-o neste aparelho.`,
+              });
+            } else if (tipo === 'nova-senha') {
+              if (valor('c-senha').length < 6) throw new Error('A senha precisa ter pelo menos 6 caracteres.');
+              if (valor('c-senha') !== valor('c-senha2')) throw new Error('As senhas não são iguais.');
+              await window.HC.nuvem.definirNovaSenha(valor('c-senha'));
+              const u = await window.HC.nuvem.usuarioAtual();
+              if (u) aplicarSessaoNoLogin(u.email);
+              await seguirParaFamilia(cloudCard);
+            } else if (tipo === 'familia') {
+              const familia = valor('c-familia').trim();
+              const nome = valor('c-nome').trim();
+              if (!familia || !nome) throw new Error('Preencha o nome da família e o seu nome.');
+              await window.HC.nuvem.criarFamilia(familia, nome);
+              prepararBoasVindas();
+              transitionBackToCard(cloudCard, welcomeCard);
+            }
+          } catch (err) {
+            falha(err.message);
+          } finally {
+            botao.disabled = false;
+          }
+        });
+      }
+
+      /* ---------- Tela "Perfis" na nuvem: família, convite e minha conta ---------- */
+      function buildFamilyView() {
+        const n = window.HC.nuvem;
+        const c = n.contexto;
+        const eu = c.membro;
+        const titular = eu.papel === 'titular';
+        const outro = c.membros.find((m) => m.user_id !== eu.user_id);
+        const escolhas = [eu.slot, 'casal'].map(getProfileMeta);
+        const linhaMembro = (m) => `
+          <div class="flex items-center gap-3 py-2.5">
+            <div class="w-10 h-10 rounded-xl flex items-center justify-center text-xs font-bold text-white shrink-0" style="background: ${getProfileMeta(m.slot).grad};">${escH((m.nome || '?').slice(0, 2).toUpperCase())}</div>
+            <div class="min-w-0 flex-1">
+              <div class="text-sm font-semibold text-white truncate">${escH(m.nome)}${m.user_id === eu.user_id ? ' <span class="text-white/45 font-normal">(você)</span>' : ''}</div>
+              <div class="text-[11px] text-white/50 truncate">${escH(m.email)}</div>
+            </div>
+            <span class="hc-chip ${m.papel === 'titular' ? 'hc-chip-accent' : ''}">${m.papel === 'titular' ? 'Titular' : 'Membro'}</span>
+          </div>`;
+        return `
+          <div class="module-enter space-y-4">
+            <div class="hc-panel p-5 sm:p-6">
+              <h2 class="text-base font-bold text-white">O que você está vendo</h2>
+              <p class="text-xs text-white/60 mt-1">No seu espaço aparece o que é seu e o que é do casal. Na visão do casal, só o compartilhado. O pessoal de cada um só a própria pessoa vê — nem o titular.</p>
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 mt-5 max-w-2xl">
+                ${escolhas.map((p) => {
+                  const ativo = designConfig.activeProfile === p.key;
+                  return `
+                    <button type="button" data-select-profile="${p.key}" class="p-5 rounded-2xl text-left transition-all cursor-pointer border ${ativo ? 'bg-white/[0.09]' : 'bg-white/[0.03] border-white/10 hover:bg-white/[0.06]'}" style="${ativo ? 'border-color: var(--hc-accent); box-shadow: 0 0 26px -10px rgba(var(--hc-accent-rgb), 0.55);' : ''}">
+                      <div class="flex items-center justify-between mb-4">
+                        <div class="w-12 h-12 rounded-2xl flex items-center justify-center text-sm font-bold text-white shadow-lg" style="background: ${p.grad};">${p.code}</div>
+                        ${ativo ? '<span class="px-2.5 py-1 rounded-full hc-accent-pill text-[10px] font-semibold uppercase">Ativo</span>' : ''}
+                      </div>
+                      <div class="text-sm font-bold text-white">${p.key === 'casal' ? 'Só o casal' : `Meu espaço · ${escH(p.label)}`}</div>
+                      <div class="text-xs text-white/55 mt-0.5">${p.key === 'casal' ? 'Apenas o que é compartilhado' : 'O que é meu + o do casal'}</div>
+                    </button>`;
+                }).join('')}
+              </div>
+            </div>
+
+            <div class="grid grid-cols-1 xl:grid-cols-2 gap-4">
+              <section class="hc-panel p-5 sm:p-6">
+                <h3 class="text-sm font-bold text-white">Família ${escH(c.familia.nome)}</h3>
+                <div class="mt-2 divide-y divide-white/[0.06]">${c.membros.map(linhaMembro).join('')}</div>
+                ${c.convite ? `
+                  <div class="mt-3 p-3.5 rounded-2xl bg-white/[0.04] border border-dashed border-white/15">
+                    <div class="text-xs text-white/80">Convite para <b class="text-white">${escH(c.convite.nome)}</b> · ${escH(c.convite.email)}</div>
+                    <p class="text-[11px] text-white/50 mt-1 leading-relaxed">A pessoa abre o Home Center, toca em <b class="text-white/80">Criar meu login</b> com este e-mail, confirma o e-mail e já entra na família.</p>
+                    ${titular ? '<button type="button" class="hc-btn hc-btn-sm mt-2.5" data-fam="cancelar">Cancelar convite</button>' : ''}
+                  </div>` : ''}
+                ${titular && !outro && !c.convite ? `
+                  <form id="fam-convite" class="mt-4 space-y-3" novalidate>
+                    <p class="text-xs text-white/60">Convide a outra pessoa da família. Ela terá o próprio login e verá só o que é do casal e o que for dela.</p>
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <label class="block"><span class="hc-label">Nome</span><input name="nome" class="hc-field" autocomplete="off" placeholder="Ex.: Giovana"></label>
+                      <label class="block"><span class="hc-label">E-mail</span><input name="email" type="email" class="hc-field" autocomplete="off" placeholder="email@exemplo.com"></label>
+                    </div>
+                    <p class="hidden text-xs text-rose-300" data-erro role="alert"></p>
+                    <button type="submit" class="hc-btn hc-btn-accent">Convidar</button>
+                  </form>` : ''}
+              </section>
+
+              <section class="hc-panel p-5 sm:p-6">
+                <h3 class="text-sm font-bold text-white">Minha conta</h3>
+                <form id="fam-nome" class="flex items-end gap-2 mt-3" novalidate>
+                  <label class="flex-1"><span class="hc-label">Seu nome</span><input name="nome" class="hc-field" value="${escH(eu.nome)}" maxlength="40" autocomplete="off"></label>
+                  <button type="submit" class="hc-btn">Salvar</button>
+                </form>
+                <p class="text-[11px] text-white/45 mt-2">Login: ${escH(eu.email)}</p>
+                ${n.temDadosLocais() ? `
+                  <div class="mt-5 p-3.5 rounded-2xl bg-white/[0.04] border border-white/10">
+                    <div class="text-xs font-semibold text-white">Dados antigos neste navegador</div>
+                    <p class="text-[11px] text-white/55 mt-1 leading-relaxed">Há lançamentos/documentos do modo local (antes do login). Dá para trazê-los para a família: o que era do casal fica do casal e o que era do seu perfil fica seu. O pessoal do outro perfil fica de fora.</p>
+                    <button type="button" class="hc-btn hc-btn-sm mt-2.5" data-fam="importar">Trazer para a nuvem</button>
+                  </div>` : ''}
+                <div class="mt-5"><button type="button" class="hc-btn hc-btn-danger" data-fam="sair">Sair deste aparelho</button></div>
+              </section>
+            </div>
+          </div>`;
+      }
+
+      function bindFamilyEvents() {
+        const n = window.HC.nuvem;
+        moduleViewport.querySelectorAll('[data-select-profile]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            designConfig.activeProfile = btn.dataset.selectProfile;
+            saveDesignConfig();
+            applyDesignTokens();
+            renderModule('perfis');
+          });
+        });
+        const convite = moduleViewport.querySelector('#fam-convite');
+        if (convite) {
+          convite.addEventListener('submit', async (e) => {
+            e.preventDefault();
+            const erro = convite.querySelector('[data-erro]');
+            const botao = convite.querySelector('button[type="submit"]');
+            botao.disabled = true;
+            try {
+              await n.convidar(convite.elements.email.value, convite.elements.nome.value);
+              renderModule('perfis');
+              showToast('Convite registrado. Avise a pessoa para criar o login com esse e-mail.');
+            } catch (err) {
+              erro.textContent = err.message;
+              erro.classList.remove('hidden');
+              botao.disabled = false;
+            }
+          });
+        }
+        const formNome = moduleViewport.querySelector('#fam-nome');
+        formNome.addEventListener('submit', async (e) => {
+          e.preventDefault();
+          try {
+            await n.atualizarMeuNome(formNome.elements.nome.value);
+            sincronizarNomesPerfis();
+            renderModule('perfis');
+            showToast('Nome atualizado.');
+          } catch (err) { showToast(err.message); }
+        });
+        moduleViewport.querySelectorAll('[data-fam]').forEach((b) => b.addEventListener('click', async () => {
+          const acao = b.dataset.fam;
+          if (acao === 'sair') { sairDaNuvem(); return; }
+          if (acao === 'cancelar') {
+            try { await n.cancelarConvite(); renderModule('perfis'); showToast('Convite cancelado.'); } catch (err) { showToast(err.message); }
+            return;
+          }
+          if (acao === 'importar') {
+            const ok = await window.HC.ui.confirmar({ titulo: 'Trazer os dados deste navegador?', mensagem: 'O que era do casal e do seu perfil será copiado para a família (os arquivos do Cofre também). Nada é apagado deste navegador.', rotulo: 'Trazer' });
+            if (!ok) return;
+            b.disabled = true;
+            showToast('Copiando para a nuvem…');
+            try {
+              const r = await n.importarDadosLocais();
+              renderModule('perfis');
+              showToast(`Pronto: ${r.importados} registro(s) e ${r.arquivos} arquivo(s) na nuvem${r.pulados ? ` · ${r.pulados} pessoal(is) do outro perfil ficaram de fora` : ''}.`);
+            } catch (err) {
+              b.disabled = false;
+              showToast(err.message);
+            }
+          }
+        }));
+      }
+
+      /* ---------- Inicialização do modo nuvem ---------- */
+      if (modoNuvem) {
+        const n = window.HC.nuvem;
+        usernameInput.type = 'email';
+        usernameInput.placeholder = 'E-mail';
+        usernameInput.autocomplete = 'email';
+        usernameInput.value = '';
+        passwordInput.value = '';
+        const rotuloUsuario = document.querySelector('label[for="username"]');
+        if (rotuloUsuario) rotuloUsuario.textContent = 'E-mail';
+        btnQuickApp.classList.add('hidden');
+        btnForgot.classList.remove('hidden');
+        document.getElementById('signup-prompt').textContent = 'Primeiro acesso?';
+        btnSignup.textContent = 'Criar meu login';
+        btnForgot.addEventListener('click', () => mostrarCloud('recuperar'));
+        n.aoRecuperarSenha(() => mostrarCloud('nova-senha'));
+
+        // "Lembrar de mim" desmarcado no último login → encerra a sessão ao abrir de novo
+        let naoLembrar = false;
+        try { naoLembrar = localStorage.getItem(CHAVE_NAO_LEMBRAR) === '1'; } catch (err) { /* ok */ }
+        n.usuarioAtual().then(async (u) => {
+          if (!u) return;
+          if (naoLembrar && !location.hash.includes('type=recovery')) {
+            await n.sair().catch(() => {});
+            return;
+          }
+          aplicarSessaoNoLogin(u.email);
+        }).catch(() => {});
+
+        // O outro membro lançou algo → atualiza a tela (sem atrapalhar quem está digitando)
+        n.aoMudancaRemota(() => {
+          atualizarBadges();
+          if (appShell.classList.contains('hidden')) return;
+          if (!['home', 'financeiro', 'cofre'].includes(currentModule)) return;
+          if (document.querySelector('.hc-modal')) return;
+          const foco = document.activeElement;
+          if (foco && moduleViewport.contains(foco) && /^(INPUT|TEXTAREA|SELECT)$/.test(foco.tagName)) return;
+          renderModule(currentModule);
+        });
+        n.aoMudarMembros(() => {
+          sincronizarNomesPerfis();
+          if (!appShell.classList.contains('hidden') && currentModule === 'perfis') renderModule('perfis');
+        });
+        let ultimoAvisoErro = 0;
+        n.aoStatus((st, detalhe) => {
+          if (st !== 'erro' || Date.now() - ultimoAvisoErro < 15000) return;
+          ultimoAvisoErro = Date.now();
+          showToast(`Não consegui salvar na nuvem (${detalhe}). Vou tentar de novo sozinho.`);
+        });
       }
 
       // Aplica tokens salvos logo no carregamento inicial

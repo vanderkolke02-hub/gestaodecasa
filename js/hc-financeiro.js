@@ -1186,7 +1186,7 @@
 
         <section class="hc-panel p-5 sm:p-6">
           <h2 class="text-sm font-semibold text-white">Dados e backup</h2>
-          <p class="text-[11px] text-white/50 mt-0.5 leading-relaxed">Por enquanto os dados ficam <b class="text-white/80">só neste navegador</b>. Exporte um backup de vez em quando — limpar o histórico do navegador apaga tudo.</p>
+          <p class="text-[11px] text-white/50 mt-0.5 leading-relaxed">${store.slotSessao ? 'Os dados ficam <b class="text-white/80">na nuvem da família</b> e aparecem em todos os aparelhos em que vocês entrarem. Exportar um backup de vez em quando continua sendo uma boa ideia.' : 'Por enquanto os dados ficam <b class="text-white/80">só neste navegador</b>. Exporte um backup de vez em quando — limpar o histórico do navegador apaga tudo.'}</p>
           ${store.erro ? '<p class="text-xs text-rose-300 mt-2">Atenção: o navegador recusou a última gravação. Exporte um backup agora.</p>' : ''}
           <div class="flex flex-wrap gap-2 mt-4">
             <button type="button" class="hc-btn" data-acao="exportar">${ui.icone('download', 'w-3.5 h-3.5')} Exportar backup</button>
@@ -1205,9 +1205,7 @@
      FORMULÁRIOS (modais)
      ------------------------------------------------------------------------ */
   function escoposPermitidos(atual) {
-    const lista = ctx.perfil === 'casal' ? ['casal', 'perfil1', 'perfil2'] : ['casal', ctx.perfil];
-    if (atual && !lista.includes(atual)) lista.push(atual);
-    return lista.map((k) => [k, nomePerfil(k)]);
+    return store.escoposPermitidos(ctx.perfil, atual).map((k) => [k, nomePerfil(k)]);
   }
 
   function abrirFormTransacao(existente, padrao) {
@@ -1714,7 +1712,7 @@
         break;
       }
       case 'apagar-tudo': {
-        const ok = await ui.confirmar({ titulo: 'Apagar todos os dados financeiros?', mensagem: 'Contas, entidades e lançamentos deste navegador serão apagados. Exporte um backup antes se quiser guardar. Não há como desfazer.', rotulo: 'Apagar tudo', perigo: true });
+        const ok = await ui.confirmar({ titulo: 'Apagar todos os dados financeiros?', mensagem: store.slotSessao ? 'Contas, entidades e lançamentos que você vê (os seus e os do casal) serão apagados da nuvem — o que é do casal some para os dois. Exporte um backup antes se quiser guardar. Não há como desfazer.' : 'Contas, entidades e lançamentos deste navegador serão apagados. Exporte um backup antes se quiser guardar. Não há como desfazer.', rotulo: 'Apagar tudo', perigo: true });
         if (!ok) return;
         store.apagarTudo();
         estado.conc = null;

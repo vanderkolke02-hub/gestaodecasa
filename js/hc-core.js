@@ -277,6 +277,9 @@
   let erroPersistencia = null;
   let lote = 0;
   const ouvintes = new Set();
+  // Modo nuvem (js/hc-nuvem.js): quem grava é o Supabase; o localStorage fica só para o modo local
+  let nuvem = null;      // { aoGravar(dados) }
+  let slotSessao = null; // 'perfil1' | 'perfil2' do usuário logado (null = modo local)
 
   function carregar() {
     try {
@@ -291,6 +294,10 @@
 
   function persistir() {
     dados.atualizadoEm = new Date().toISOString();
+    if (nuvem) {
+      nuvem.aoGravar(dados);
+      return true;
+    }
     try {
       localStorage.setItem(CHAVE, JSON.stringify(dados));
       erroPersistencia = null;
@@ -319,7 +326,7 @@
 
   // Outra aba do navegador alterou os dados → recarrega e avisa a interface
   window.addEventListener('storage', (e) => {
-    if (e.key === CHAVE) {
+    if (e.key === CHAVE && !nuvem) {
       carregar();
       notificar();
     }
@@ -327,7 +334,9 @@
 
   /** Regras de visibilidade (as 3 camadas do Home Center). */
   const podeVer = (escopo, perfil) => (perfil === 'casal' ? escopo === 'casal' : escopo === 'casal' || escopo === perfil);
-  const podeLancar = (escopo, perfil) => perfil === 'casal' || escopo === 'casal' || escopo === perfil;
+  const podeLancar = (escopo, perfil) => (slotSessao
+    ? escopo === 'casal' || escopo === slotSessao
+    : perfil === 'casal' || escopo === 'casal' || escopo === perfil);
 
   function efeitoNaConta(t, contaId) {
     if (t.tipo === 'transferencia') {
@@ -381,6 +390,44 @@
 
     podeVer,
     efeitoNaConta,
+
+    /* ---------- Sessão / nuvem ---------- */
+    get slotSessao() { return slotSessao; },
+    /** Escopos que o usuário pode escolher num formulário ("Quem vê"). */
+    escoposPermitidos(perfil, atual) {
+      let lista;
+      if (slotSessao) lista = ['casal', slotSessao];
+      else lista = perfil === 'casal' ? ESCOPOS.slice() : ['casal', perfil];
+      if (atual && !lista.includes(atual)) lista.push(atual);
+      return lista;
+    },
+    /** Liga o modo nuvem: os dados passam a vir do Supabase e cada gravação é enviada para lá. */
+    conectarNuvem(adaptador, slot, bruto) {
+      nuvem = adaptador;
+      slotSessao = slot;
+      dados = completar(bruto);
+      notificar();
+    },
+    desconectarNuvem() {
+      nuvem = null;
+      slotSessao = null;
+      carregar();
+      notificar();
+    },
+    /** Alteração que veio da nuvem (o outro membro lançou algo): aplica sem reenviar. */
+    aplicarRemoto(fn) {
+      fn(D());
+      notificar();
+    },
+    /** Dados do modo local deste navegador (para migrar para a nuvem). */
+    dadosLocais() {
+      try {
+        const bruto = localStorage.getItem(CHAVE);
+        return bruto ? completar(JSON.parse(bruto)) : null;
+      } catch (err) {
+        return null;
+      }
+    },
 
     /* ---------- Contas ---------- */
     contas: () => D().contas,
@@ -686,9 +733,13 @@
         L(55, 'receita', 5800, 'Salário', 'salario', cP2, 'perfil2'),
       ];
       const d = D();
-      d.contas.push(cConj, cCart, cP1, cP2);
+      // Na nuvem cada um só grava o que é do casal ou dele mesmo
+      const pode = (escopo) => !slotSessao || escopo === 'casal' || escopo === slotSessao;
+      const contas = [cConj, cCart, cP1, cP2].filter((c) => pode(c.dono));
+      const ids = new Set(contas.map((c) => c.id));
+      d.contas.push(...contas);
       d.entidades.push(eCasa, eCarro, ePet);
-      d.transacoes.push(...transacoes);
+      d.transacoes.push(...transacoes.filter((t) => pode(t.escopo) && ids.has(t.contaId) && (!t.contaDestinoId || ids.has(t.contaDestinoId))));
       if (!d.config.metaMensal.casal) d.config.metaMensal.casal = 450000;
       mudou();
     },
@@ -751,10 +802,14 @@
     /** Blob do arquivo ou null se não estiver neste navegador. */
     obter: (id) => operarArquivos('readonly', (os) => os.get(id)).then((r) => (r ? r.blob : null)),
     remover: (id) => (id ? operarArquivos('readwrite', (os) => os.delete(id)) : Promise.resolve()),
+    /** Mudou o escopo do documento: aqui (navegador) o arquivo não muda de lugar. */
+    mover: (id) => Promise.resolve(id),
     listarIds: () => operarArquivos('readonly', (os) => os.getAllKeys()).then((ids) => ids || []),
     /** Espaço usado/disponível para o site (estimativa do navegador). */
     espaco: () => (navigator.storage && navigator.storage.estimate ? navigator.storage.estimate() : Promise.resolve(null)),
   };
+
+  HC.arquivosLocal = HC.arquivos; // a nuvem substitui HC.arquivos, mas a migração ainda lê daqui
 
   util.tamanhoArquivo = (bytes) => {
     const b = Number(bytes) || 0;

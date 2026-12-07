@@ -39,6 +39,7 @@
   const opcao = (valor, texto, sel) => `<option value="${esc(valor)}"${String(valor) === String(sel) ? ' selected' : ''}>${esc(texto)}</option>`;
   const nomeSemExtensao = (nome) => String(nome || '').replace(/\.[^.]{1,5}$/, '').replace(/[_]+/g, ' ').replace(/\s+/g, ' ').trim();
   const estaNaTela = () => Boolean(raiz && document.contains(raiz));
+  const naNuvem = () => Boolean(store.slotSessao);
 
   function somarAnos(iso, anos) {
     const [y, m, d] = iso.split('-').map(Number);
@@ -47,9 +48,7 @@
   }
 
   function escoposPermitidos(atual) {
-    const lista = ctx.perfil === 'casal' ? ['casal', 'perfil1', 'perfil2'] : ['casal', ctx.perfil];
-    if (atual && !lista.includes(atual)) lista.push(atual);
-    return lista.map((k) => [k, nomePerfil(k)]);
+    return store.escoposPermitidos(ctx.perfil, atual).map((k) => [k, nomePerfil(k)]);
   }
 
   /** Documento pessoal e de saúde nascem privados quando se está num perfil individual. */
@@ -83,7 +82,7 @@
   /* ------------------------------------------------------------------------
      ARQUIVOS (abrir, baixar, prévia)
      ------------------------------------------------------------------------ */
-  const AVISO_SEM_ARQUIVO = 'O arquivo não está neste navegador. Restaure o backup do Cofre para trazê-lo.';
+  const AVISO_SEM_ARQUIVO = 'Arquivo não encontrado. Restaure o backup do Cofre para trazê-lo de volta.';
 
   function abrirArquivo(doc) {
     if (!doc || !doc.arquivo) return;
@@ -133,7 +132,7 @@
         <input type="file" name="cofre-upload" accept="${ACEITOS}" multiple class="sr-only">
         <span class="hc-accent-text">${ui.icone('upload', grande ? 'w-7 h-7' : 'w-6 h-6')}</span>
         <span class="text-sm font-semibold text-white">Arraste PDFs ou fotos aqui, ou clique para escolher</span>
-        <span class="text-[11px] text-white/50">Um documento por arquivo · até ${util.tamanhoArquivo(HC.arquivos.LIMITE_BYTES)} cada · ficam só neste navegador</span>
+        <span class="text-[11px] text-white/50">Um documento por arquivo · até ${util.tamanhoArquivo(HC.arquivos.LIMITE_BYTES)} cada · ${naNuvem() ? 'guardados no armazenamento privado da família' : 'ficam só neste navegador'}</span>
       </label>`;
   }
 
@@ -221,7 +220,8 @@
     HC.arquivos.espaco().then((e) => {
       const alvo = raiz && raiz.querySelector('#cofre-espaco');
       if (!alvo) return;
-      alvo.textContent = e && e.quota ? `Navegador: ${util.tamanhoArquivo(e.usage)} de ${util.tamanhoArquivo(e.quota)}` : 'Arquivos neste navegador';
+      alvo.textContent = naNuvem() ? 'Armazenamento privado da família'
+        : e && e.quota ? `Navegador: ${util.tamanhoArquivo(e.usage)} de ${util.tamanhoArquivo(e.quota)}` : 'Arquivos neste navegador';
     }).catch(() => {});
   }
 
@@ -343,7 +343,9 @@
     return `
       <section class="hc-panel p-5">
         <h2 class="text-sm font-semibold text-white">Backup do Cofre</h2>
-        <p class="text-[11px] text-white/50 mt-0.5 leading-relaxed">Os arquivos ficam <b class="text-white/80">só neste navegador</b>. O backup do Financeiro leva apenas os dados; este leva os arquivos junto.</p>
+        <p class="text-[11px] text-white/50 mt-0.5 leading-relaxed">${naNuvem()
+          ? 'Os arquivos ficam no armazenamento privado da família. O backup baixa uma cópia de tudo o que você vê (com os arquivos) para guardar fora.'
+          : 'Os arquivos ficam <b class="text-white/80">só neste navegador</b>. O backup do Financeiro leva apenas os dados; este leva os arquivos junto.'}</p>
         <div class="flex flex-wrap gap-2 mt-3">
           <button type="button" class="hc-btn hc-btn-sm" data-acao="backup">${ui.icone('download', 'w-3.5 h-3.5')} Exportar com arquivos</button>
           <button type="button" class="hc-btn hc-btn-sm" data-acao="restaurar">${ui.icone('upload', 'w-3.5 h-3.5')} Restaurar</button>
@@ -662,20 +664,24 @@
 
           const botao = form.querySelector('button[type="submit"]');
           botao.disabled = true;
+          const escopo = campo('escopo').value;
           let arquivo = d.arquivo && !removerAtual ? d.arquivo : null;
           const apagarDepois = [];
           if (d.arquivo && (removerAtual || arquivoNovo)) apagarDepois.push(d.arquivo.id);
-          if (arquivoNovo) {
-            try {
-              arquivo = await HC.arquivos.salvar(arquivoNovo);
-            } catch (err) {
-              botao.disabled = false;
-              return falha(`Não foi possível guardar o arquivo neste navegador: ${err && err.message ? err.message : err}`);
+          try {
+            if (arquivoNovo) {
+              arquivo = await HC.arquivos.salvar(arquivoNovo, { escopo });
+            } else if (arquivo && existente && existente.escopo !== escopo) {
+              // Na nuvem o arquivo fica na pasta do escopo: mudou quem vê, o arquivo muda junto
+              arquivo = Object.assign({}, arquivo, { id: await HC.arquivos.mover(arquivo.id, escopo) });
             }
+          } catch (err) {
+            botao.disabled = false;
+            return falha(`Não foi possível guardar o arquivo: ${err && err.message ? err.message : err}`);
           }
 
           const salvo = store.salvarDocumento(Object.assign({}, existente || {}, {
-            titulo, tipo: campo('tipo').value, escopo: campo('escopo').value,
+            titulo, tipo: campo('tipo').value, escopo,
             entidadeId: campo('entidadeId').value || null, transacaoId: campo('transacaoId').value || null,
             emissao: emissao || null, validade: validade || null, avisoDias: Number(campo('avisoDias').value),
             valor, numero: campo('numero').value, obs: campo('obs').value, arquivo,
@@ -707,7 +713,7 @@
     const guardados = [];
     for (const arq of validos) {
       try {
-        guardados.push([arq, await HC.arquivos.salvar(arq)]);
+        guardados.push([arq, await HC.arquivos.salvar(arq, { escopo: escopoPadrao(store.sugerirTipoDocumento(arq.name)) })]);
       } catch (err) {
         ctx.toast(`Parei em "${arq.name}": ${err && err.message ? err.message : err}`);
         break;
@@ -773,17 +779,31 @@
       rotulo: 'Restaurar',
     });
     if (!ok) return;
+    // Cada arquivo vai para o escopo do documento dele (na nuvem isso define quem vê)
+    const escopoDoArquivo = new Map();
+    obj.documentos.forEach((d) => { if (d && d.arquivo) escopoDoArquivo.set(d.arquivo.id, d.escopo); });
+    const novosIds = new Map();
     let gravados = 0;
     try {
       for (const a of obj.arquivos || []) {
         if (!a || !a.id || typeof a.base64 !== 'string') continue;
-        await HC.arquivos.salvar(base64ParaBlob(a.base64, a.mime), { id: a.id, nome: a.nome });
+        const meta = await HC.arquivos.salvar(base64ParaBlob(a.base64, a.mime), { id: a.id, nome: a.nome, escopo: escopoDoArquivo.get(a.id) || 'casal' });
+        novosIds.set(a.id, meta.id);
         gravados += 1;
       }
     } catch (err) {
       ctx.toast(`Restauração interrompida: ${err && err.message ? err.message : err}`);
     }
-    store.emLote(() => obj.documentos.forEach((d) => { if (d && d.id) store.salvarDocumento(d); }));
+    const permitidos = store.escoposPermitidos(ctx.perfil);
+    let pulados = 0;
+    store.emLote(() => obj.documentos.forEach((d) => {
+      if (!d || !d.id) return;
+      if (store.slotSessao && !permitidos.includes(d.escopo)) { pulados += 1; return; } // pessoal do outro membro
+      const copia = Object.assign({}, d);
+      if (copia.arquivo && novosIds.has(copia.arquivo.id)) copia.arquivo = Object.assign({}, copia.arquivo, { id: novosIds.get(copia.arquivo.id) });
+      store.salvarDocumento(copia);
+    }));
+    if (pulados) ctx.toast(`${plural(pulados, 'documento pessoal do outro membro ficou', 'documentos pessoais do outro membro ficaram')} de fora.`);
     render(false);
     ctx.toast(`Cofre restaurado: ${plural(obj.documentos.length, 'documento', 'documentos')}, ${plural(gravados, 'arquivo', 'arquivos')}.`);
   }
