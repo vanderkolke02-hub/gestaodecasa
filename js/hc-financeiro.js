@@ -69,6 +69,11 @@
       : `<span class="hc-money font-semibold text-emerald-300">+${brl(centavos)}</span>`;
   }
 
+  /** Nome de uma conta que este perfil não enxerga (ex.: cartão pessoal do outro, com compra do casal). */
+  const nomeContaPrivada = (t) => {
+    const dono = t.criadoPor || t.autor;
+    return dono && dono !== 'casal' && dono !== ctx.perfil ? `Conta privada de ${nomePerfil(dono)}` : 'Conta privada';
+  };
   const opcao = (valor, texto, selecionado) => `<option value="${esc(valor)}"${valor === selecionado ? ' selected' : ''}>${esc(texto)}</option>`;
   const opcoesCategoria = (tipo, sel, comNova) => store.categorias(tipo).map((c) => opcao(c.id, c.nome, sel)).join('')
     + (comNova ? `<option value="__nova__" data-tipo-cat="${tipo === 'receita' ? 'receita' : 'despesa'}">+ Nova categoria…</option>` : '');
@@ -1095,9 +1100,10 @@
     const destino = t.contaDestinoId ? store.conta(t.contaDestinoId) : null;
     const ent = t.entidadeId ? store.entidade(t.entidadeId) : null;
     const icone = t.tipo === 'receita' ? 'entrada' : t.tipo === 'transferencia' ? 'transf' : 'saida';
+    const nomeConta = (c, id) => (c ? c.nome : id ? nomeContaPrivada(t) : '?');
     const meta = t.tipo === 'transferencia'
-      ? `${conta ? conta.nome : '?'} → ${destino ? destino.nome : '?'}`
-      : [store.nomeCategoria(t.categoria), conta ? conta.nome : ''].filter(Boolean).join(' · ');
+      ? `${nomeConta(conta, t.contaId)} → ${nomeConta(destino, t.contaDestinoId)}`
+      : [store.nomeCategoria(t.categoria), t.contaId ? nomeConta(conta, t.contaId) : ''].filter(Boolean).join(' · ');
     const pendente = t.status === 'pendente';
     const rotuloStatus = pendente ? 'Pendente' : 'Conciliado';
     const qtdDocs = store.documentosDaTransacao(t.id).filter((d) => store.podeVer(d.escopo, ctx.perfil)).length;
@@ -1585,7 +1591,13 @@
     const entAtual = t.entidadeId && store.entidade(t.entidadeId);
     if (entAtual && !ents.includes(entAtual)) ents.push(entAtual);
 
-    const opContas = (sel) => contas.map((c) => opcao(c.id, `${c.nome} · ${nomePerfil(c.dono)}`, sel)).join('');
+    // Conta que este perfil não enxerga (compra do casal no cartão pessoal do outro):
+    // mantém a conta original travada e o lançamento continua do casal.
+    const oculta = (id) => Boolean(id) && !store.conta(id);
+    const contaTravada = oculta(t.contaId);
+    const destinoTravado = oculta(t.contaDestinoId);
+    const opContas = (sel) => (oculta(sel) ? opcao(sel, nomeContaPrivada(t), sel) : '')
+      + contas.map((c) => opcao(c.id, `${c.nome} · ${nomePerfil(c.dono)}`, sel)).join('');
     const origemTexto = { manual: 'lançamento manual', rapido: 'lançamento rápido', importacao: 'importação de extrato' }[t.origem] || 'manual';
 
     const corpo = `
@@ -1612,11 +1624,11 @@
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <label class="block">
             <span class="hc-label" data-rotulo-conta>${t.tipo === 'transferencia' ? 'Sai da conta' : 'Conta'}</span>
-            <select class="hc-field" name="contaId">${opContas(t.contaId)}</select>
+            <select class="hc-field" name="contaId"${contaTravada ? ' disabled' : ''}>${opContas(t.contaId)}</select>
           </label>
           <label class="block" data-so="transf">
             <span class="hc-label">Entra na conta</span>
-            <select class="hc-field" name="contaDestinoId"><option value="">Escolha…</option>${opContas(t.contaDestinoId)}</select>
+            <select class="hc-field" name="contaDestinoId"${destinoTravado ? ' disabled' : ''}><option value="">Escolha…</option>${opContas(t.contaDestinoId)}</select>
           </label>
           <label class="block" data-so="normal">
             <span class="hc-label">Vincular a</span>
@@ -1629,7 +1641,8 @@
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div>
             <span class="hc-label">Quem vê</span>
-            ${ui.segmentado({ nome: 'escopo', valor: t.escopo, cheio: true, rotulo: 'Quem vê', opcoes: escoposPermitidos(t.escopo) })}
+            ${ui.segmentado({ nome: 'escopo', valor: t.escopo, cheio: true, rotulo: 'Quem vê', opcoes: (contaTravada || destinoTravado) ? [['casal', 'Casal']] : escoposPermitidos(t.escopo) })}
+            ${contaTravada || destinoTravado ? '<p class="text-[11px] text-white/45 mt-1">Compra do casal numa conta privada: a conta não pode ser trocada aqui.</p>' : ''}
           </div>
           <div>
             <span class="hc-label">Status</span>
