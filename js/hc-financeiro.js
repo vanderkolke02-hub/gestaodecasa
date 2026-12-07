@@ -517,6 +517,43 @@
     });
   }
 
+  /* ---------- PDF por IA (Edge Function "ler-pdf" no Supabase) ---------- */
+  function pdfDisponivel() {
+    return Boolean(window.HC.nuvem && window.HC.nuvem.ativo && store.slotSessao);
+  }
+
+  function arquivoEmBase64(arquivo) {
+    return new Promise((ok, falha) => {
+      const r = new FileReader();
+      r.onload = () => ok(String(r.result).split(',')[1] || '');
+      r.onerror = () => falha(new Error('Não consegui ler esse arquivo.'));
+      r.readAsDataURL(arquivo);
+    });
+  }
+
+  async function lerPdfComIA(arquivo, tipo) {
+    if (!pdfDisponivel()) throw new Error('A leitura de PDF por IA funciona com o login na nuvem. Aqui, exporte o extrato em OFX ou CSV.');
+    if (arquivo.size > 15 * 1024 * 1024) throw new Error('PDF grande demais (máx. 15 MB).');
+    const pdf = await arquivoEmBase64(arquivo);
+    const { data, error } = await window.HC.nuvem.cliente.functions.invoke('ler-pdf', { body: { pdf, tipo } });
+    if (error) {
+      let msg = '';
+      try { msg = (await error.context.json()).erro; } catch (e) { /* sem corpo */ }
+      if (!msg && /not found|404/i.test(String(error.message))) msg = 'A função de leitura de PDF ainda não foi instalada no Supabase.';
+      throw new Error(msg || 'Não consegui ler o PDF agora. Tente de novo em instantes.');
+    }
+    if (data && data.erro) throw new Error(data.erro);
+    const ocorrencias = {};
+    const linhas = ((data && data.lancamentos) || []).map((l) => {
+      const valor = Math.round(Number(l.valor) * 100);
+      const descricao = String(l.descricao || 'Sem descrição');
+      const base = `${l.data}|${valor}|${util.chaveDescricao(descricao)}`;
+      ocorrencias[base] = (ocorrencias[base] || 0) + 1;
+      return { data: l.data, descricao, valor, ref: `pdf:${base}#${ocorrencias[base]}` };
+    }).filter((l) => util.validaISO(l.data) && l.valor);
+    return { formato: 'pdf', linhas };
+  }
+
   async function analisarExtrato(form) {
     const contaId = form.elements.conta.value;
     const arquivo = form.elements.arquivo.files[0];
@@ -524,8 +561,25 @@
     let nome = 'Conteúdo colado';
     if (!contaId) { ctx.toast('Escolha a conta do extrato.'); return; }
     if (arquivo) {
-      if (/\.pdf$/i.test(arquivo.name)) {
-        ctx.toast('PDF ainda não é lido — exporte o extrato em OFX ou CSV no app do banco.');
+      if (/\.pdf$/i.test(arquivo.name) || arquivo.type === 'application/pdf') {
+        const conta = store.conta(contaId);
+        const botao = form.querySelector('button[type="submit"]');
+        botao.disabled = true;
+        const rotulo = botao.textContent;
+        botao.textContent = 'Lendo o PDF com IA…';
+        try {
+          const lido = await lerPdfComIA(arquivo, conta && conta.tipo === 'cartao' ? 'fatura' : 'extrato');
+          if (!lido.linhas.length) { ctx.toast('A IA não encontrou lançamentos nesse PDF.'); return; }
+          estado.conc = { contaId, nome: arquivo.name, formato: 'pdf', brutas: lido.linhas, inverter: false };
+          recalcularConciliacao();
+          render(false);
+          ctx.viewport.scrollTop = 0;
+        } catch (err) {
+          ctx.toast(err.message);
+        } finally {
+          botao.disabled = false;
+          botao.textContent = rotulo;
+        }
         return;
       }
       try {
@@ -974,10 +1028,10 @@
               </select>
             </label>
             <label class="hc-dropzone" data-dropzone>
-              <input type="file" name="arquivo" accept=".ofx,.qfx,.csv,.txt" class="sr-only">
+              <input type="file" name="arquivo" accept=".ofx,.qfx,.csv,.txt,.pdf,application/pdf" class="sr-only">
               <span class="hc-accent-text">${ui.icone('upload', 'w-6 h-6')}</span>
-              <span class="text-sm font-semibold text-white" data-nome-arquivo>Escolher arquivo OFX ou CSV</span>
-              <span class="text-[11px] text-white/50">Exportado do app ou internet banking (extrato da conta ou fatura do cartão)</span>
+              <span class="text-sm font-semibold text-white" data-nome-arquivo>Escolher arquivo OFX, CSV ou PDF</span>
+              <span class="text-[11px] text-white/50">Extrato da conta ou fatura do cartão. PDF é lido por IA${pdfDisponivel() ? '' : ' (precisa do login na nuvem)'}</span>
             </label>
             <details class="group">
               <summary class="text-xs text-white/60 hover:text-white cursor-pointer select-none">Ou cole o conteúdo do CSV</summary>
@@ -994,7 +1048,7 @@
               <li><b class="text-white/85">Novos no extrato</b> são gastos que escaparam — você escolhe quais importar.</li>
               <li><b class="text-white/85">Sem correspondência</b> são pendentes do período que o banco não mostrou (lançados na conta errada, valor diferente ou ainda não compensados).</li>
             </ol>
-            <p class="text-[11px] text-white/45 mt-3">Importar o mesmo arquivo de novo não duplica nada. PDF entra junto com a leitura por IA.</p>
+            <p class="text-[11px] text-white/45 mt-3">Importar o mesmo arquivo de novo não duplica nada. No PDF a IA lê os lançamentos — confira a simulação antes de aplicar.</p>
           </section>
           <section class="hc-panel p-5 sm:p-6">
             <h3 class="text-sm font-semibold text-white">Pendentes por conta</h3>
@@ -1096,7 +1150,7 @@
             <p class="text-xs text-white/55 mt-1">${plural(c.linhas.length, 'linha', 'linhas')} de ${util.fmtData(r.inicio)} a ${util.fmtData(r.fim)} · ${c.formato.toUpperCase()}${c.inverter ? ' · sinais invertidos (fatura)' : ''}</p>
           </div>
           <div class="flex flex-wrap gap-2">
-            ${c.formato === 'csv' ? '<button type="button" class="hc-btn hc-btn-sm" data-acao="conc-inverter" title="Use se as saídas apareceram como entradas (ou o contrário)">Inverter sinais</button>' : ''}
+            ${c.formato !== 'ofx' ? '<button type="button" class="hc-btn hc-btn-sm" data-acao="conc-inverter" title="Use se as saídas apareceram como entradas (ou o contrário)">Inverter sinais</button>' : ''}
             <button type="button" class="hc-btn hc-btn-sm" data-acao="conc-cancelar">Cancelar</button>
             <button type="button" class="hc-btn hc-btn-accent" data-acao="conc-aplicar"${nadaAFazer ? ' disabled' : ''}>
               ${nadaAFazer ? 'Nada para aplicar' : `Aplicar · ${aConciliar} + ${selecionados} novo${selecionados === 1 ? '' : 's'}`}
@@ -1771,7 +1825,7 @@
       return;
     }
     if (el.name === 'arquivo' && el.closest('#fin-conc-form')) {
-      const nome = el.files[0] ? el.files[0].name : 'Escolher arquivo OFX ou CSV';
+      const nome = el.files[0] ? el.files[0].name : 'Escolher arquivo OFX, CSV ou PDF';
       const alvo = raiz.querySelector('[data-nome-arquivo]');
       if (alvo) alvo.textContent = nome;
       return;
