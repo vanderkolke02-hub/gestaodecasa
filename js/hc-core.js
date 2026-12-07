@@ -547,6 +547,7 @@
       if (c.exemplo) limpo.exemplo = true;
       upsert(D().contas, limpo);
       anotarTodosNomesConta(); // renomeou ou mudou o dono: atualiza o nome guardado nas compras do casal
+      store.atualizarRecargasEstimadas(limpo.id); // mudou valor, dia ou dias: refaz as estimativas ainda pendentes
       mudou();
       return limpo;
     },
@@ -564,6 +565,7 @@
         corpus: Boolean(cfg.corpus),
         regiao: String(cfg.regiao || '').slice(0, 60),
       };
+      store.atualizarRecargasEstimadas(); // feriados mudam os dias úteis das recargas por dia
       mudou();
     },
     /** Todos os feriados do ano que valem para a família, em AAAA-MM-DD. */
@@ -613,13 +615,27 @@
       return D().transacoes.some((t) => t.contaId === contaId && util.mesDe(t.data) === ref
         && (t.id === `rec_${contaId}_${ref}` || (t.tipo === 'receita' && t.origem === 'importacao' && t.categoria === 'beneficios')));
     },
-    /** Lança a recarga estimada de um mês de referência (se ainda não houver crédito dele). */
-    lancarRecarga(c, ref) {
+    /** Refaz valor, descrição e data das recargas estimadas que ainda estão pendentes (o extrato é quem confirma). */
+    atualizarRecargasEstimadas(contaId) {
+      lote += 1;
+      try {
+        D().transacoes.filter((t) => t.origem === 'recarga' && t.status === 'pendente' && (!contaId || t.contaId === contaId)).forEach((t) => {
+          const c = D().contas.find((x) => x.id === t.contaId);
+          const ref = String(t.id).slice(-7);
+          if (!c || !c.recarga || !/^\d{4}-\d{2}$/.test(ref)) return;
+          const novo = store.montarRecarga(c, ref);
+          if (novo.valor === t.valor && novo.descricao === t.descricao && novo.data === t.data && novo.dataCompra === (t.dataCompra || null)) return;
+          store.salvarTransacao(Object.assign({}, t, { valor: novo.valor, descricao: novo.descricao, data: novo.data, dataCompra: novo.dataCompra }));
+        });
+      } finally {
+        lote -= 1;
+      }
+    },
+    montarRecarga(c, ref) {
       const r = c.recarga;
-      if (!r || store.recargaLancada(c.id, ref)) return false;
       const calc = store.valorRecarga(c, ref);
       const credito = store.dataCreditoRecarga(r, ref);
-      store.salvarTransacao({
+      return {
         // Antecipado: conta no mês de referência; a data real do crédito fica guardada
         id: `rec_${c.id}_${ref}`, tipo: 'receita', valor: calc.valor,
         data: r.antecipado ? `${ref}-01` : credito,
@@ -627,7 +643,13 @@
         descricao: `Recarga ${c.nome} · ${util.nomeMes(ref).split(' ')[0].toLowerCase()}${calc.dias ? ` (${calc.fixo ? 'fixo + ' : ''}${calc.dias} dias úteis)` : ''}`,
         categoria: 'beneficios', contaId: c.id, escopo: c.dono, autor: c.dono,
         status: 'pendente', origem: 'recarga', obs: 'Valor estimado — o extrato do vale corrige.',
-      });
+      };
+    },
+    /** Lança a recarga estimada de um mês de referência (se ainda não houver crédito dele). */
+    lancarRecarga(c, ref) {
+      const r = c.recarga;
+      if (!r || store.recargaLancada(c.id, ref)) return false;
+      store.salvarTransacao(store.montarRecarga(c, ref));
       return true;
     },
     gerarRecargas() {
