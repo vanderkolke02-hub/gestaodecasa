@@ -10,6 +10,6 @@
    Vazio = modo local (dados só neste navegador, sem login real).
    ========================================================================== */
 window.HC_CONFIG = {
-  supabaseUrl: '',
-  supabaseAnonKey: '',
+  supabaseUrl: 'https://imsytggicllpjarlfbpj.supabase.co',
+  supabaseAnonKey: 'sb_publishable_-w0HCFTtQjh8-4u7LXgn1w_Clgmks3p',
 };
