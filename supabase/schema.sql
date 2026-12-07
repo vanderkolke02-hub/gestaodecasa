@@ -215,6 +215,16 @@ end $$;
 revoke execute on function public.criar_familia(text, text), public.convidar_membro(text, text),
   public.cancelar_convite(), public.aceitar_convite(), public.atualizar_meu_nome(text) from anon;
 
+-- Acesso da API só para quem está logado (as regras RLS acima decidem o que cada um vê).
+-- Explícito para funcionar mesmo com "conceder acesso a novas tabelas" desligado.
+grant usage on schema public to authenticated;
+grant select, update on public.familias to authenticated;
+grant select on public.membros, public.convites to authenticated;
+grant select, insert, update, delete on public.contas, public.entidades, public.transacoes, public.documentos to authenticated;
+grant execute on function public.minha_familia(), public.meu_slot(), public.sou_titular(), public.pode_ver(text, uuid),
+  public.criar_familia(text, text), public.convidar_membro(text, text), public.cancelar_convite(),
+  public.aceitar_convite(), public.atualizar_meu_nome(text) to authenticated;
+
 -- ---------------------------------------------------------------------------
 -- 6. Arquivos do Cofre (Storage privado)
 --    Caminho: <familia>/<escopo>/<arquivo>  → a mesma regra do casal/pessoal
