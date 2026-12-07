@@ -1,0 +1,1846 @@
+/* ==========================================================================
+   HOME CENTER — MÓDULO FINANCEIRO (Onda 1 · Núcleo)
+   --------------------------------------------------------------------------
+   Livro-razão do casal: cada movimentação entra UMA vez e recebe escopo
+   (Casal / Perfil 1 / Perfil 2), conta, categoria e, se fizer sentido,
+   vínculo com uma Entidade (casa, carro, pet, projeto...).
+
+   Abas:  Lançamentos · Por categoria · Conciliação · Contas e cadastros
+   Depende de: js/hc-core.js (HC.util, HC.store, HC.ui)
+   ========================================================================== */
+(function () {
+  'use strict';
+
+  const HC = window.HC;
+  if (!HC || !HC.store) {
+    console.warn('Home Center: carregue js/hc-core.js antes de js/hc-financeiro.js.');
+    return;
+  }
+  const { util, store, ui } = HC;
+  const esc = util.esc;
+  const brl = util.brl;
+
+  const JANELA_DIAS = 4; // tolerância de data na conciliação (compras no cartão costumam cair dias depois)
+  const RE_PAGAMENTO_FATURA = /pagamento (de )?fatura|pgto fatura|pagto fatura|pag fatura|fatura (do )?cartao|pagamento recebido|pagamento efetuado/;
+
+  const ABAS = [
+    { id: 'lancamentos', nome: 'Lançamentos' },
+    { id: 'categorias', nome: 'Por categoria' },
+    { id: 'conciliacao', nome: 'Conciliação' },
+    { id: 'cadastros', nome: 'Contas e cadastros' },
+  ];
+
+  const filtroVazio = () => ({ escopo: 'todos', categoria: '', conta: '', entidade: '', status: '', busca: '' });
+
+  // Estado da interface (não é gravado; os dados ficam no HC.store)
+  const estado = {
+    aba: 'lancamentos',
+    mes: util.mesAtual(),
+    filtro: filtroVazio(),
+    conc: null,
+    destaque: null,
+    ultimaConta: {},
+  };
+
+  let ctx = null;  // contexto recebido do app shell (perfil ativo, toast, navegação)
+  let raiz = null; // elemento raiz do módulo (recriado a cada render)
+
+  /* ------------------------------------------------------------------------
+     AUXILIARES DE APRESENTAÇÃO
+     ------------------------------------------------------------------------ */
+  const nomePerfil = (k) => (k === 'casal' ? 'Casal' : ctx.nomePerfil(k));
+  const tipoContaNome = (id) => (HC.TIPOS_CONTA.find((t) => t.id === id) || {}).nome || 'Conta';
+  const tipoEntidadeNome = (id) => (HC.TIPOS_ENTIDADE.find((t) => t.id === id) || {}).nome || 'Entidade';
+  const plural = (n, um, varios) => `${n} ${n === 1 ? um : varios}`;
+
+  function htmlEscopo(k) {
+    return `<span class="hc-escopo"><i style="background:${esc(ctx.corPerfil(k))}"></i>${esc(nomePerfil(k))}</span>`;
+  }
+
+  function htmlValor(t) {
+    if (t.tipo === 'receita') return `<span class="hc-money font-semibold text-emerald-300">+${brl(t.valor)}</span>`;
+    if (t.tipo === 'transferencia') return `<span class="hc-money font-semibold text-white/70">${brl(t.valor)}</span>`;
+    return `<span class="hc-money font-semibold text-white">−${brl(t.valor)}</span>`;
+  }
+
+  function htmlValorAssinado(centavos) {
+    return centavos < 0
+      ? `<span class="hc-money font-semibold text-white">−${brl(-centavos)}</span>`
+      : `<span class="hc-money font-semibold text-emerald-300">+${brl(centavos)}</span>`;
+  }
+
+  const opcao = (valor, texto, selecionado) => `<option value="${esc(valor)}"${valor === selecionado ? ' selected' : ''}>${esc(texto)}</option>`;
+  const opcoesCategoria = (tipo, sel) => (HC.CATEGORIAS[tipo] || HC.CATEGORIAS.despesa).map((c) => opcao(c.id, c.nome, sel)).join('');
+
+  function contaPadrao() {
+    const perfil = ctx.perfil;
+    const lista = store.contasLancaveis(perfil);
+    const ultima = estado.ultimaConta[perfil];
+    if (ultima && lista.some((c) => c.id === ultima)) return ultima;
+    const escolhida = lista.find((c) => c.dono === perfil && c.tipo === 'cartao')
+      || lista.find((c) => c.dono === perfil)
+      || lista[0];
+    return escolhida ? escolhida.id : null;
+  }
+
+  function escopoPadrao(contaId) {
+    if (ctx.perfil === 'casal') return 'casal';
+    const c = store.conta(contaId);
+    return c && c.dono === 'casal' ? 'casal' : ctx.perfil;
+  }
+
+  function statusPadrao(contaId) {
+    const c = store.conta(contaId);
+    return c && c.tipo === 'carteira' ? 'conciliado' : 'pendente'; // dinheiro vivo não tem extrato
+  }
+
+  function dataPadrao() {
+    const atual = util.mesAtual();
+    if (estado.mes === atual) return util.hoje();
+    return estado.mes < atual ? util.ultimoDiaMes(estado.mes) : `${estado.mes}-01`;
+  }
+
+  const toastValor = (texto, centavos) => (ctx.privado() ? texto : `${texto} · ${brl(centavos)}`);
+
+  /* ------------------------------------------------------------------------
+     LANÇAMENTO RÁPIDO — interpreta frases como "mercado 230,50 ontem cartão"
+     ------------------------------------------------------------------------ */
+  const CONECTORES = new Set(['no', 'na', 'nos', 'nas', 'em', 'de', 'do', 'da', 'dos', 'das', 'com', 'pelo', 'pela', 'para', 'pra', 'por', 'o', 'a', 'os', 'as', 'e', 'um', 'uma', 'reais', 'real']);
+  const PALAVRAS_RECEITA = new Set(['recebi', 'recebido', 'recebida', 'entrada', 'ganhei', 'caiu']);
+  const PALAVRAS_CASAL = new Set(['casal', 'nosso', 'nossa', 'nossos', 'nossas', 'compartilhado', 'compartilhada']);
+  const PALAVRAS_PESSOAL = new Set(['pessoal', 'individual', 'meu', 'minha', 'meus', 'minhas']);
+  const IGNORAR_EM_NOMES = new Set(['conta', 'cartao', 'credito', 'debito', 'corrente', 'casal', 'pessoal', 'banco', 'meu', 'minha', 'nosso', 'nossa']);
+
+  function dataDigitada(texto) {
+    const m = texto.match(/^(\d{1,2})\/(\d{1,2})(?:\/(\d{2}|\d{4}))?$/);
+    if (!m) return null;
+    const hoje = util.hoje();
+    let ano = m[3] ? Number(m[3]) : Number(hoje.slice(0, 4));
+    if (ano < 100) ano += 2000;
+    let iso = `${ano}-${util.pad(m[2])}-${util.pad(m[1])}`;
+    if (!util.validaISO(iso)) return null;
+    if (!m[3] && util.diffDias(iso, hoje) > 7) iso = `${ano - 1}${iso.slice(4)}`; // "28/12" digitado em janeiro
+    return util.validaISO(iso) ? iso : null;
+  }
+
+  function diaDoMes(dia) {
+    const hoje = util.hoje();
+    let mes = util.mesDe(hoje);
+    let iso = `${mes}-${util.pad(dia)}`;
+    if (util.validaISO(iso) && iso <= hoje) return iso;
+    mes = util.addMeses(mes, -1);
+    iso = `${mes}-${util.pad(dia)}`;
+    return util.validaISO(iso) ? iso : null;
+  }
+
+  /** Procura o nome de uma conta/entidade no texto: frase completa primeiro, depois uma palavra que só ela tem. */
+  function casarNome(lista, nt, usado) {
+    const ordenada = lista.slice().sort((a, b) => b.nome.length - a.nome.length);
+    for (const item of ordenada) {
+      const partes = util.norm(item.nome).split(' ').filter(Boolean);
+      if (!partes.length) continue;
+      for (let i = 0; i + partes.length <= nt.length; i++) {
+        let ok = true;
+        for (let k = 0; k < partes.length; k++) {
+          if (usado[i + k] || nt[i + k] !== partes[k]) { ok = false; break; }
+        }
+        if (ok) {
+          for (let k = 0; k < partes.length; k++) usado[i + k] = true;
+          return item.id;
+        }
+      }
+    }
+    for (let i = 0; i < nt.length; i++) {
+      if (usado[i] || nt[i].length < 3 || IGNORAR_EM_NOMES.has(nt[i])) continue;
+      const achados = lista.filter((it) => util.norm(it.nome).split(' ').includes(nt[i]));
+      if (achados.length === 1) {
+        usado[i] = true;
+        return achados[0].id;
+      }
+    }
+    return null;
+  }
+
+  /** "cartão", "crédito", "dinheiro", "vr"... quando existe uma única conta daquele tipo. */
+  function casarTipoConta(nt, usado) {
+    const mapa = { cartao: 'cartao', credito: 'cartao', dinheiro: 'carteira', especie: 'carteira', vr: 'beneficio', va: 'beneficio', vale: 'beneficio' };
+    const perfil = ctx.perfil;
+    for (let i = 0; i < nt.length; i++) {
+      const tipo = mapa[nt[i]];
+      if (usado[i] || !tipo) continue;
+      const opcoes = store.contasLancaveis(perfil).filter((c) => c.tipo === tipo);
+      const preferidas = opcoes.filter((c) => c.dono === perfil);
+      const escolhida = opcoes.length === 1 ? opcoes[0] : preferidas.length === 1 ? preferidas[0] : null;
+      if (escolhida) {
+        usado[i] = true;
+        return escolhida.id;
+      }
+    }
+    return null;
+  }
+
+  function interpretar(texto) {
+    const perfil = ctx.perfil;
+    const bruto = String(texto || '').trim();
+    if (!bruto) return null;
+
+    const tok = bruto.split(/\s+/);
+    const nt = tok.map((t) => util.norm(t).replace(/[.,;:!?]+$/, ''));
+    const usado = tok.map(() => false);
+    const r = { tipo: 'despesa', valor: null, data: util.hoje(), contaId: null, entidadeId: null, escopo: null, categoria: null, descricao: '' };
+
+    // 1. Tipo: "+" no início ou palavras de entrada
+    if (tok[0].startsWith('+')) {
+      r.tipo = 'receita';
+      if (tok[0] === '+') usado[0] = true;
+      else { tok[0] = tok[0].slice(1); nt[0] = nt[0].replace(/^\+/, ''); }
+    }
+    nt.forEach((w, i) => { if (PALAVRAS_RECEITA.has(w)) { r.tipo = 'receita'; usado[i] = true; } });
+    if (/\b(salario|rendimento|reembolso|estorno|cashback|dividendo)/.test(nt.join(' '))) r.tipo = 'receita';
+
+    // 2. Data: hoje, ontem, anteontem, 12/11, 12/11/2026, "dia 5"
+    for (let i = 0; i < nt.length; i++) {
+      if (usado[i]) continue;
+      const w = nt[i];
+      let data = null;
+      let n = 1;
+      if (w === 'hoje') data = util.hoje();
+      else if (w === 'ontem') data = util.addDias(util.hoje(), -1);
+      else if (w === 'anteontem') data = util.addDias(util.hoje(), -2);
+      else if (/^\d{1,2}\/\d{1,2}(\/\d{2,4})?$/.test(w)) data = dataDigitada(w);
+      else if (w === 'dia' && /^\d{1,2}$/.test(nt[i + 1] || '') && !usado[i + 1]) { data = diaDoMes(Number(nt[i + 1])); n = 2; }
+      if (data) {
+        r.data = data;
+        for (let k = 0; k < n; k++) usado[i + k] = true;
+        break;
+      }
+    }
+
+    // 3. Valor: prefere números com centavos; depois qualquer número
+    const lerToken = (i) => {
+      if (nt[i] === 'r$' && i + 1 < nt.length && !usado[i + 1]) {
+        const v = util.lerValor(nt[i + 1]);
+        if (v) { usado[i] = true; usado[i + 1] = true; return Math.abs(v); }
+        return null;
+      }
+      const m = nt[i].match(/^(?:r\$)?([+-]?\d[\d.,]*)$/);
+      if (!m) return null;
+      const v = util.lerValor(m[1]);
+      if (v) { usado[i] = true; return Math.abs(v); }
+      return null;
+    };
+    for (let passo = 0; passo < 2 && !r.valor; passo++) {
+      for (let i = 0; i < nt.length; i++) {
+        if (usado[i]) continue;
+        const temCentavos = /[.,]\d{1,2}$/.test(nt[i]) || nt[i].startsWith('r$') || nt[i] === 'r$';
+        if (passo === 0 && !temCentavos) continue;
+        const v = lerToken(i);
+        if (v) { r.valor = v; break; }
+      }
+    }
+
+    // 4. Conta e entidade
+    r.contaId = casarNome(store.contasLancaveis(perfil), nt, usado) || casarTipoConta(nt, usado);
+    r.entidadeId = casarNome(store.entidadesLancaveis(perfil), nt, usado);
+
+    // 5. Escopo explícito
+    nt.forEach((w, i) => {
+      if (usado[i]) return;
+      if (PALAVRAS_CASAL.has(w)) { r.escopo = 'casal'; usado[i] = true; }
+      else if (PALAVRAS_PESSOAL.has(w) && perfil !== 'casal') { r.escopo = perfil; usado[i] = true; }
+    });
+
+    // 6. Descrição = o que sobrou
+    const resto = tok.filter((_, i) => !usado[i]);
+    while (resto.length && CONECTORES.has(util.norm(resto[0]))) resto.shift();
+    while (resto.length && CONECTORES.has(util.norm(resto[resto.length - 1]))) resto.pop();
+    let desc = resto.join(' ').replace(/^[-–—:,;]+|[-–—:,;]+$/g, '').trim();
+
+    // 7. Categoria + padrões
+    r.categoria = store.sugerirCategoria(desc || bruto, r.tipo);
+    if (!desc) desc = store.nomeCategoria(r.categoria);
+    r.descricao = desc.charAt(0).toUpperCase() + desc.slice(1);
+    if (!r.contaId) r.contaId = contaPadrao();
+    if (!r.escopo) r.escopo = escopoPadrao(r.contaId);
+    if (!r.entidadeId) {
+      const e = store.sugerirEntidade(r.categoria, r.escopo === 'casal' ? 'casal' : perfil);
+      if (e) r.entidadeId = e.id;
+    }
+    return r;
+  }
+
+  function htmlPreview(r) {
+    if (!r) {
+      return `<span class="text-white/45 leading-relaxed">Digite valor e descrição. Se quiser: data (<b class="text-white/70">ontem</b>, <b class="text-white/70">12/11</b>), nome da conta, <b class="text-white/70">casal</b> ou <b class="text-white/70">pessoal</b>. Comece com <b class="text-white/70">+</b> para entradas. <b class="text-white/70">Enter</b> lança.</span>`;
+    }
+    const conta = store.conta(r.contaId);
+    const ent = r.entidadeId ? store.entidade(r.entidadeId) : null;
+    const chips = [
+      `<span class="hc-chip ${r.tipo === 'receita' ? 'hc-chip-ok' : ''}">${ui.icone(r.tipo === 'receita' ? 'entrada' : 'saida', 'w-3 h-3')}${r.tipo === 'receita' ? 'Entrada' : 'Saída'}</span>`,
+      r.valor ? `<span class="hc-chip hc-chip-accent"><b class="hc-money">${brl(r.valor)}</b></span>` : '<span class="hc-chip hc-chip-warn">Falta o valor</span>',
+      `<span class="hc-chip"><b>${esc(r.descricao)}</b></span>`,
+      `<span class="hc-chip">${esc(store.nomeCategoria(r.categoria))}</span>`,
+      conta ? `<span class="hc-chip">${ui.icone('cartao', 'w-3 h-3')}${esc(conta.nome)}</span>` : '<span class="hc-chip hc-chip-warn">Sem conta</span>',
+      `<span class="hc-chip">${esc(util.rotuloDataCurta(r.data))}</span>`,
+      htmlEscopo(r.escopo),
+    ];
+    if (ent) chips.push(`<span class="hc-chip">${ui.icone('elo', 'w-3 h-3')}${esc(ent.nome)}</span>`);
+    return chips.join('');
+  }
+
+  function lancarRapido() {
+    const input = raiz.querySelector('#fin-rapido-txt');
+    const r = interpretar(input.value);
+    if (!r) { input.focus(); return; }
+    if (!r.valor) { ctx.toast('Faltou o valor — ex.: "mercado 230,50".'); input.focus(); return; }
+    if (!r.contaId) { ctx.toast('Cadastre uma conta antes de lançar.'); abrirFormConta(null); return; }
+    const t = store.salvarTransacao({
+      tipo: r.tipo, valor: r.valor, data: r.data, descricao: r.descricao, categoria: r.categoria,
+      contaId: r.contaId, entidadeId: r.entidadeId, escopo: r.escopo, autor: ctx.perfil,
+      status: statusPadrao(r.contaId), origem: 'rapido',
+    });
+    estado.ultimaConta[ctx.perfil] = t.contaId;
+    estado.destaque = t.id;
+    estado.mes = util.mesDe(t.data);
+    render(false);
+    const novoInput = raiz.querySelector('#fin-rapido-txt');
+    if (novoInput) novoInput.focus();
+    ctx.toast(toastValor(`Lançado: ${t.descricao}`, t.valor));
+  }
+
+  /* ------------------------------------------------------------------------
+     MOTOR DE CONCILIAÇÃO — lê OFX/CSV e cruza com o livro-razão
+     ------------------------------------------------------------------------ */
+  function lerDataTexto(s) {
+    const v = String(s || '').trim();
+    let m = v.match(/^(\d{4})-(\d{2})-(\d{2})/);
+    if (m) {
+      const iso = `${m[1]}-${m[2]}-${m[3]}`;
+      return util.validaISO(iso) ? iso : null;
+    }
+    m = v.match(/^(\d{1,2})[/.-](\d{1,2})[/.-](\d{2,4})\b/);
+    if (m) {
+      let ano = Number(m[3]);
+      if (ano < 100) ano += 2000;
+      const iso = `${ano}-${util.pad(m[2])}-${util.pad(m[1])}`;
+      return util.validaISO(iso) ? iso : null;
+    }
+    return null;
+  }
+
+  function lerOFX(texto) {
+    const tag = (bloco, nome) => {
+      const m = bloco.match(new RegExp(`<${nome}>\\s*([^<\\r\\n]+)`, 'i'));
+      return m ? m[1].trim().replace(/&amp;/g, '&') : '';
+    };
+    const linhas = [];
+    texto.split(/<STMTTRN>/i).slice(1).forEach((bloco) => {
+      const dt = tag(bloco, 'DTPOSTED').replace(/\D/g, '').slice(0, 8);
+      const data = dt.length === 8 ? `${dt.slice(0, 4)}-${dt.slice(4, 6)}-${dt.slice(6, 8)}` : null;
+      const valor = util.lerValor(tag(bloco, 'TRNAMT'));
+      const descricao = (tag(bloco, 'MEMO') || tag(bloco, 'NAME') || 'Sem descrição').replace(/\s+/g, ' ');
+      const fitid = tag(bloco, 'FITID');
+      if (data && util.validaISO(data) && valor) linhas.push({ data, descricao, valor, ref: fitid ? `ofx:${fitid}` : '' });
+    });
+    return { formato: 'ofx', linhas };
+  }
+
+  function dividirCSV(linha, sep) {
+    const out = [];
+    let atual = '';
+    let aspas = false;
+    for (let i = 0; i < linha.length; i++) {
+      const ch = linha[i];
+      if (aspas) {
+        if (ch === '"') {
+          if (linha[i + 1] === '"') { atual += '"'; i++; } else aspas = false;
+        } else atual += ch;
+      } else if (ch === '"') aspas = true;
+      else if (ch === sep) { out.push(atual.trim()); atual = ''; }
+      else atual += ch;
+    }
+    out.push(atual.trim());
+    return out;
+  }
+
+  const RE_CELULA_VALOR = /^[-+(]?\s*(r\$)?\s*[-+]?[\d.,]*\d\)?\s*[-dc]?$/i;
+
+  function lerCSV(texto) {
+    const brutas = texto.split(/\r?\n/).filter((l) => l.trim());
+    if (!brutas.length) return { formato: 'csv', linhas: [] };
+    const amostra = brutas.slice(0, 10).join('\n');
+    const sep = [';', ',', '\t', '|'].reduce((melhor, c) => (amostra.split(c).length > amostra.split(melhor).length ? c : melhor), ';');
+    const celulas = brutas.map((l) => dividirCSV(l, sep));
+
+    // Procura um cabeçalho com colunas de data e valor (ou crédito/débito)
+    let col = null;
+    let inicio = 0;
+    for (let i = 0; i < Math.min(celulas.length, 15); i++) {
+      const cab = celulas[i].map((c) => util.norm(c));
+      const iData = cab.findIndex((c) => /^(data|date|dt)\b/.test(c));
+      const iValor = cab.findIndex((c) => /valor|amount|value|quantia|montante/.test(c));
+      const iCred = cab.findIndex((c) => /^(credito|entrada)/.test(c));
+      const iDeb = cab.findIndex((c) => /^(debito|saida)/.test(c));
+      if (iData > -1 && (iValor > -1 || (iCred > -1 && iDeb > -1))) {
+        const livre = (k) => k !== iData && k !== iValor;
+        let iDesc = cab.findIndex((c, k) => livre(k) && /descri|title|titulo|estabelec/.test(c));
+        if (iDesc < 0) iDesc = cab.findIndex((c, k) => livre(k) && /hist|lancamento|memo|detalhe|nome/.test(c));
+        const iRef = cab.findIndex((c) => /^(identificador|id|fitid|documento|n doc)/.test(c));
+        col = { data: iData, valor: iValor, cred: iCred, deb: iDeb, desc: iDesc, ref: iRef };
+        inicio = i + 1;
+        break;
+      }
+    }
+
+    const linhas = [];
+    const ocorrencias = {};
+    for (let i = inicio; i < celulas.length; i++) {
+      const cel = celulas[i];
+      let data = null;
+      let valor = null;
+      let descricao = '';
+      let ref = '';
+      if (col) {
+        data = lerDataTexto(cel[col.data]);
+        if (col.valor > -1) valor = util.lerValor(cel[col.valor]);
+        else valor = Math.abs(util.lerValor(cel[col.cred]) || 0) - Math.abs(util.lerValor(cel[col.deb]) || 0);
+        if (col.desc > -1) descricao = cel[col.desc] || '';
+        else descricao = cel.filter((_, k) => k !== col.data && k !== col.valor).sort((a, b) => b.length - a.length)[0] || '';
+        if (col.ref > -1 && cel[col.ref]) ref = `csv:${cel[col.ref]}`;
+      } else {
+        // Sem cabeçalho: deduz data (1ª célula que é data), valor (última célula numérica) e descrição (maior texto)
+        const iD = cel.findIndex((c) => lerDataTexto(c));
+        if (iD < 0) continue;
+        data = lerDataTexto(cel[iD]);
+        let iV = -1;
+        for (let k = cel.length - 1; k >= 0; k--) {
+          if (k !== iD && RE_CELULA_VALOR.test(cel[k]) && util.lerValor(cel[k])) { iV = k; break; }
+        }
+        if (iV < 0) continue;
+        valor = util.lerValor(cel[iV]);
+        descricao = cel.filter((c, k) => k !== iD && k !== iV && /[a-z]/i.test(c)).sort((a, b) => b.length - a.length)[0] || '';
+      }
+      descricao = String(descricao).replace(/\s+/g, ' ').trim() || 'Sem descrição';
+      if (!data || !valor || /^saldo\b|saldo (anterior|do dia|final|disponivel)/i.test(util.norm(descricao))) continue;
+      if (!ref) {
+        const base = `${data}|${valor}|${util.chaveDescricao(descricao)}`;
+        ocorrencias[base] = (ocorrencias[base] || 0) + 1;
+        ref = `csv:${base}#${ocorrencias[base]}`;
+      }
+      linhas.push({ data, descricao, valor, ref });
+    }
+    return { formato: 'csv', linhas };
+  }
+
+  function lerExtrato(texto) {
+    const t = String(texto || '').replace(/^﻿/, '');
+    return /<STMTTRN>/i.test(t) ? lerOFX(t) : lerCSV(t);
+  }
+
+  function similaridade(a, b) {
+    if (!a.length || !b.length) return 0;
+    let comuns = 0;
+    a.forEach((x) => {
+      if (b.some((y) => y === x || (x.length >= 4 && y.length >= 4 && (x.startsWith(y.slice(0, 4)) || y.startsWith(x.slice(0, 4)))))) comuns += 1;
+    });
+    return comuns / Math.max(a.length, b.length);
+  }
+
+  /** Cruza linhas do extrato com o livro-razão da conta: mesma referência, ou mesmo valor + data próxima + descrição parecida. */
+  function cruzar(linhas, contaId) {
+    const candidatos = store.transacoes()
+      .filter((t) => t.contaId === contaId || t.contaDestinoId === contaId)
+      .map((t) => ({ t, v: store.efeitoNaConta(t, contaId), palavras: util.palavras(t.descricao) }));
+    const usados = new Set();
+    const par = new Array(linhas.length).fill(null);
+
+    // 1) Mesma referência (arquivo já importado antes)
+    linhas.forEach((l, i) => {
+      if (!l.ref) return;
+      const c = candidatos.find((x) => !usados.has(x.t.id) && x.t.importRef === l.ref);
+      if (c) { usados.add(c.t.id); par[i] = c; }
+    });
+
+    // 2) Valor exato + data na janela, escolhendo os melhores pares primeiro
+    const pares = [];
+    linhas.forEach((l, i) => {
+      if (par[i]) return;
+      const pl = util.palavras(l.descricao);
+      candidatos.forEach((c) => {
+        if (usados.has(c.t.id) || c.v !== l.valor) return;
+        if (c.t.importRef && l.ref && c.t.importRef !== l.ref) return; // já casado com outra linha de extrato
+        const dias = Math.abs(util.diffDias(c.t.data, l.data));
+        if (dias > JANELA_DIAS) return;
+        pares.push({ i, c, pontos: dias - similaridade(pl, c.palavras) * 3 + (c.t.status === 'pendente' ? 0 : 0.5) });
+      });
+    });
+    pares.sort((a, b) => a.pontos - b.pontos);
+    pares.forEach((p) => {
+      if (par[p.i] || usados.has(p.c.t.id)) return;
+      usados.add(p.c.t.id);
+      par[p.i] = p.c;
+    });
+
+    const datas = linhas.map((l) => l.data).sort();
+    const inicio = datas[0];
+    const fim = datas[datas.length - 1];
+    const encontrados = [];
+    const novos = [];
+    linhas.forEach((l, i) => {
+      const c = par[i];
+      if (c) encontrados.push({ i, linha: l, t: c.t, dias: util.diffDias(c.t.data, l.data), jaConciliado: c.t.status === 'conciliado' });
+      else novos.push({ i, linha: l });
+    });
+    const semPar = candidatos
+      .filter((c) => !usados.has(c.t.id) && c.t.status === 'pendente' && c.t.data >= inicio && c.t.data <= fim)
+      .map((c) => c.t)
+      .sort((a, b) => a.data.localeCompare(b.data));
+    return { encontrados, novos, semPar, inicio, fim };
+  }
+
+  function recalcularConciliacao() {
+    const c = estado.conc;
+    c.linhas = c.brutas.map((l) => Object.assign({}, l, { valor: c.inverter ? -l.valor : l.valor }));
+    c.resultado = cruzar(c.linhas, c.contaId);
+    c.selecionados = new Set();
+    c.categorias = {};
+    c.categoriasTocadas = new Set();
+    c.dicas = {};
+    c.resultado.novos.forEach((n) => {
+      const tipo = n.linha.valor < 0 ? 'despesa' : 'receita';
+      c.categorias[n.i] = store.sugerirCategoria(n.linha.descricao, tipo);
+      if (RE_PAGAMENTO_FATURA.test(util.norm(n.linha.descricao))) {
+        c.dicas[n.i] = 'Parece pagamento de fatura — registre como transferência entre contas.';
+      } else {
+        c.selecionados.add(n.i);
+      }
+    });
+  }
+
+  async function analisarExtrato(form) {
+    const contaId = form.elements.conta.value;
+    const arquivo = form.elements.arquivo.files[0];
+    let texto = String(form.elements.colar.value || '').trim();
+    let nome = 'Conteúdo colado';
+    if (!contaId) { ctx.toast('Escolha a conta do extrato.'); return; }
+    if (arquivo) {
+      if (/\.pdf$/i.test(arquivo.name)) {
+        ctx.toast('PDF ainda não é lido — exporte o extrato em OFX ou CSV no app do banco.');
+        return;
+      }
+      try {
+        texto = await ui.lerArquivoTexto(arquivo);
+      } catch (err) {
+        ctx.toast('Não consegui ler esse arquivo.');
+        return;
+      }
+      nome = arquivo.name;
+    }
+    if (!texto) { ctx.toast('Escolha um arquivo OFX/CSV ou cole o conteúdo do extrato.'); return; }
+    const lido = lerExtrato(texto);
+    if (!lido.linhas.length) {
+      ctx.toast('Não encontrei lançamentos. Confira se é OFX ou CSV com data, descrição e valor.');
+      return;
+    }
+    const conta = store.conta(contaId);
+    const positivos = lido.linhas.filter((l) => l.valor > 0).length;
+    // Faturas em CSV (ex.: Nubank) trazem gastos como valores positivos
+    const inverter = lido.formato === 'csv' && conta && conta.tipo === 'cartao' && positivos > lido.linhas.length / 2;
+    estado.conc = { contaId, nome, formato: lido.formato, brutas: lido.linhas, inverter };
+    recalcularConciliacao();
+    render(false);
+    ctx.viewport.scrollTop = 0;
+  }
+
+  function aplicarConciliacao() {
+    const c = estado.conc;
+    if (!c) return;
+    const conta = store.conta(c.contaId);
+    const escopo = conta ? conta.dono : 'casal';
+    let nConciliados = 0;
+    let nNovos = 0;
+    store.emLote(() => {
+      c.resultado.encontrados.forEach((e) => {
+        if (e.jaConciliado) return;
+        const t = store.transacao(e.t.id);
+        if (!t) return;
+        store.salvarTransacao(Object.assign({}, t, { status: 'conciliado', importRef: t.importRef || e.linha.ref || null }));
+        nConciliados += 1;
+      });
+      c.resultado.novos.forEach((n) => {
+        if (!c.selecionados.has(n.i)) return;
+        const l = n.linha;
+        const tipo = l.valor < 0 ? 'despesa' : 'receita';
+        const categoria = c.categorias[n.i] || store.sugerirCategoria(l.descricao, tipo);
+        const ent = store.sugerirEntidade(categoria, escopo);
+        store.salvarTransacao({
+          tipo, valor: Math.abs(l.valor), data: l.data, descricao: l.descricao, categoria,
+          contaId: c.contaId, entidadeId: ent ? ent.id : null, escopo, autor: ctx.perfil,
+          status: 'conciliado', origem: 'importacao', importRef: l.ref || null,
+        });
+        if (c.categoriasTocadas.has(n.i)) store.aprender(l.descricao, categoria);
+        nNovos += 1;
+      });
+    });
+    const mesFinal = util.mesDe(c.resultado.fim);
+    estado.conc = null;
+    estado.aba = 'lancamentos';
+    estado.mes = mesFinal;
+    estado.filtro = Object.assign(filtroVazio(), { conta: c.contaId });
+    render(false);
+    ctx.viewport.scrollTop = 0;
+    ctx.toast(`Conciliação aplicada: ${plural(nConciliados, 'conciliado', 'conciliados')}, ${plural(nNovos, 'novo importado', 'novos importados')}.`);
+  }
+
+  /* ------------------------------------------------------------------------
+     RENDERIZAÇÃO
+     ------------------------------------------------------------------------ */
+  function render(entrada) {
+    const vp = ctx.viewport;
+    const rolagem = vp.scrollTop;
+    vp.innerHTML = `<div id="fin-root" class="${entrada ? 'module-enter ' : ''}space-y-4">${htmlCabecalho()}${htmlAba()}</div>`;
+    raiz = vp.querySelector('#fin-root');
+    ligarEventos();
+    vp.scrollTop = entrada ? 0 : rolagem;
+    estado.destaque = null;
+  }
+
+  function atualizarLista() {
+    const alvo = raiz && raiz.querySelector('#fin-lista');
+    if (alvo) alvo.innerHTML = htmlLista();
+  }
+
+  function htmlCabecalho() {
+    const comMes = estado.aba === 'lancamentos' || estado.aba === 'categorias';
+    const pendentes = store.pendentes(ctx.perfil);
+    return `
+      <div class="hc-panel p-2 sm:p-2.5 flex flex-wrap items-center justify-between gap-2">
+        <div class="hc-tabs" role="tablist" aria-label="Seções do Financeiro">
+          ${ABAS.map((a) => `
+            <button type="button" role="tab" class="hc-tab" aria-selected="${a.id === estado.aba}" data-acao="aba" data-valor="${a.id}">
+              ${esc(a.nome)}${a.id === 'conciliacao' && pendentes ? `<span class="hc-tab-badge" title="${plural(pendentes, 'lançamento pendente', 'lançamentos pendentes')}">${pendentes > 99 ? '99+' : pendentes}</span>` : ''}
+            </button>`).join('')}
+        </div>
+        ${comMes ? `
+          <div class="flex items-center gap-1.5 pl-1">
+            <button type="button" class="hc-icon-btn" data-acao="mes" data-valor="-1" aria-label="Mês anterior">${ui.icone('esq')}</button>
+            <span class="text-[13px] font-semibold text-white min-w-[9.5rem] text-center" aria-live="polite">${esc(util.nomeMes(estado.mes))}</span>
+            <button type="button" class="hc-icon-btn" data-acao="mes" data-valor="1" aria-label="Próximo mês">${ui.icone('dir')}</button>
+            ${estado.mes !== util.mesAtual() ? '<button type="button" class="hc-btn hc-btn-sm" data-acao="mes-atual">Mês atual</button>' : ''}
+          </div>` : ''}
+      </div>`;
+  }
+
+  function htmlAba() {
+    if (!store.contas().length && estado.aba !== 'cadastros') return htmlBoasVindas();
+    if (estado.aba === 'categorias') return htmlAbaCategorias();
+    if (estado.aba === 'conciliacao') return htmlAbaConciliacao();
+    if (estado.aba === 'cadastros') return htmlAbaCadastros();
+    return htmlAbaLancamentos();
+  }
+
+  function htmlBoasVindas() {
+    const passos = [
+      ['Contas e cartões', 'Cadastre onde o dinheiro mora: conta conjunta, contas individuais, cartões e carteira.'],
+      ['Lance no dia a dia', 'Escreva como fala — "mercado 230 ontem cartão". O Home Center entende valor, data, conta e categoria.'],
+      ['Concilie com o banco', 'Importe o OFX/CSV do extrato ou da fatura: ele marca o que bate e mostra o que escapou.'],
+    ];
+    return `
+      <section class="hc-panel p-6 sm:p-8">
+        <div class="max-w-2xl">
+          <span class="hc-chip hc-chip-accent">Onda 1 · Núcleo</span>
+          <h2 class="text-xl sm:text-2xl font-bold text-white mt-3 tracking-tight">Vamos montar o livro-razão do casal</h2>
+          <p class="text-sm text-white/65 mt-2 leading-relaxed">Toda movimentação entra uma única vez aqui e depois alimenta os outros módulos. Comece pelas contas e cartões que vocês usam — ou explore antes com dados de exemplo (dá para remover tudo depois em <b class="text-white/85">Contas e cadastros</b>).</p>
+          <div class="flex flex-wrap gap-2.5 mt-5">
+            <button type="button" class="hc-btn hc-btn-accent !py-2.5" data-acao="nova-conta">${ui.icone('mais')} Cadastrar primeira conta</button>
+            <button type="button" class="hc-btn !py-2.5" data-acao="exemplo-carregar">Explorar com dados de exemplo</button>
+          </div>
+        </div>
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-3.5 mt-7">
+          ${passos.map(([titulo, texto], i) => `
+            <div class="p-4 rounded-2xl bg-white/[0.03] border border-white/[0.08]">
+              <div class="w-7 h-7 rounded-lg hc-accent-pill text-xs font-bold flex items-center justify-center mb-3">0${i + 1}</div>
+              <h3 class="text-sm font-semibold text-white">${titulo}</h3>
+              <p class="text-xs text-white/60 mt-1.5 leading-relaxed">${texto}</p>
+            </div>`).join('')}
+        </div>
+      </section>`;
+  }
+
+  function htmlKpis() {
+    const r = store.resumo(ctx.perfil, estado.mes);
+    const pct = r.meta ? Math.round((r.saidas / r.meta) * 100) : null;
+    const corMeta = pct == null ? '' : pct > 100 ? '#FB7185' : pct >= 90 ? '#FBBF24' : 'var(--hc-accent)';
+    const card = (rotulo, valor, nota, extra) => `
+      <div class="hc-panel hc-panel-interactive p-4 sm:p-5">
+        <div class="text-xs text-white/55">${rotulo}</div>
+        <div class="text-xl sm:text-2xl font-bold text-white mt-2 tracking-tight">${valor}</div>
+        ${extra || ''}
+        <div class="text-[11px] text-white/50 mt-1.5">${nota}</div>
+      </div>`;
+    return `
+      <div class="grid grid-cols-2 xl:grid-cols-4 gap-3 sm:gap-3.5">
+        ${card('Entradas do mês', `<span class="hc-money text-emerald-300">${brl(r.entradas)}</span>`, plural(r.qtdEntradas, 'lançamento', 'lançamentos'))}
+        ${card('Saídas do mês', `<span class="hc-money">${brl(r.saidas)}</span>`,
+          r.meta ? `${pct}% da meta de <span class="hc-money">${brl(r.meta)}</span>` : 'Sem meta — defina em Contas e cadastros',
+          r.meta ? `<div class="hc-progress mt-2.5" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.min(pct, 100)}" aria-label="Uso da meta"><span style="width:${Math.min(pct, 100)}%;background:${corMeta}"></span></div>` : '')}
+        ${card('Resultado do mês', `<span class="hc-money ${r.resultado < 0 ? 'text-rose-300' : 'text-white'}">${r.resultado < 0 ? '−' : ''}${brl(Math.abs(r.resultado))}</span>`, 'Entradas − saídas (sem transferências)')}
+        ${card('Saldo em contas', `<span class="hc-money">${r.saldoContas < 0 ? '−' : ''}${brl(Math.abs(r.saldoContas))}</span>`,
+          r.pendentes ? `<span class="text-amber-300">${plural(r.pendentes, 'lançamento pendente', 'lançamentos pendentes')}</span>` : `${plural(r.qtdContas, 'conta visível', 'contas visíveis')} · tudo conciliado`)}
+      </div>`;
+  }
+
+  /* ---------- Aba: Lançamentos ---------- */
+  function htmlAbaLancamentos() {
+    return `
+      ${htmlKpis()}
+      <section class="hc-panel p-4 sm:p-5">
+        <form id="fin-rapido" class="flex flex-col sm:flex-row gap-2.5" autocomplete="off">
+          <label class="sr-only" for="fin-rapido-txt">Lançamento rápido</label>
+          <div class="relative flex-1">
+            <span class="absolute left-3.5 top-1/2 -translate-y-1/2 hc-accent-text pointer-events-none">${ui.icone('raio')}</span>
+            <input id="fin-rapido-txt" class="hc-field !pl-10 !py-3 !text-[15px]" placeholder='Ex.: "mercado 230,50 ontem cartão"  ·  "+ salário 6.500 dia 5"' autocomplete="off" spellcheck="false">
+          </div>
+          <div class="flex gap-2">
+            <button type="submit" class="hc-btn hc-btn-accent !py-3 !px-5 flex-1 sm:flex-none">Lançar</button>
+            <button type="button" class="hc-btn !py-3 flex-1 sm:flex-none" data-acao="nova-transacao">Detalhado</button>
+          </div>
+        </form>
+        <div id="fin-rapido-preview" class="mt-3 min-h-[26px] flex flex-wrap items-center gap-1.5 text-[11px]">${htmlPreview(null)}</div>
+      </section>
+      <section class="hc-panel p-4 sm:p-5">
+        ${htmlFiltros()}
+        <div id="fin-lista" class="mt-2">${htmlLista()}</div>
+      </section>`;
+  }
+
+  function filtrosAtivos() {
+    const f = estado.filtro;
+    return Boolean(f.categoria || f.conta || f.entidade || f.status || f.busca || (ctx.perfil !== 'casal' && f.escopo !== 'todos'));
+  }
+
+  function htmlFiltros() {
+    const f = estado.filtro;
+    const perfil = ctx.perfil;
+    const contas = store.contasLancaveis(perfil);
+    const ents = store.entidadesLancaveis(perfil);
+    return `
+      <div class="flex flex-col gap-2.5">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <h2 class="text-sm font-semibold text-white">Livro-razão</h2>
+          ${perfil !== 'casal' ? `
+            <div class="hc-seg" role="group" aria-label="Escopo dos lançamentos">
+              ${[['todos', 'Tudo que vejo'], ['meus', 'Só meus'], ['casal', 'Do casal']].map(([v, n]) => `<button type="button" aria-pressed="${f.escopo === v}" data-acao="filtro-escopo" data-valor="${v}">${n}</button>`).join('')}
+            </div>` : ''}
+        </div>
+        <div class="grid grid-cols-2 lg:grid-cols-5 gap-2">
+          <label class="relative col-span-2 lg:col-span-1">
+            <span class="sr-only">Buscar</span>
+            <span class="absolute left-3 top-1/2 -translate-y-1/2 text-white/40 pointer-events-none">${ui.icone('busca', 'w-3.5 h-3.5')}</span>
+            <input type="search" name="f-busca" class="hc-field !pl-9" placeholder="Buscar (todos os meses)" value="${esc(f.busca)}" autocomplete="off">
+          </label>
+          <select name="f-categoria" class="hc-field" aria-label="Filtrar por categoria">
+            <option value="">Todas as categorias</option>
+            <optgroup label="Saídas">${opcoesCategoria('despesa', f.categoria)}</optgroup>
+            <optgroup label="Entradas">${opcoesCategoria('receita', f.categoria)}</optgroup>
+            ${opcao('__transf', 'Transferências', f.categoria)}
+          </select>
+          <select name="f-conta" class="hc-field" aria-label="Filtrar por conta">
+            <option value="">Todas as contas</option>
+            ${contas.map((c) => opcao(c.id, c.nome, f.conta)).join('')}
+          </select>
+          <select name="f-entidade" class="hc-field" aria-label="Filtrar por entidade">
+            <option value="">Todas as entidades</option>
+            ${ents.map((e) => opcao(e.id, e.nome, f.entidade)).join('')}
+            ${opcao('__sem', 'Sem vínculo', f.entidade)}
+          </select>
+          <select name="f-status" class="hc-field" aria-label="Filtrar por status">
+            <option value="">Todos os status</option>
+            ${opcao('pendente', 'Pendentes', f.status)}
+            ${opcao('conciliado', 'Conciliados', f.status)}
+          </select>
+        </div>
+        ${filtrosAtivos() ? `<div><button type="button" class="hc-btn hc-btn-sm" data-acao="limpar-filtros">${ui.icone('x', 'w-3 h-3')} Limpar filtros</button></div>` : ''}
+      </div>`;
+  }
+
+  function transacoesFiltradas() {
+    const f = estado.filtro;
+    const perfil = ctx.perfil;
+    const busca = util.norm(f.busca);
+    return store.transacoesVisiveis(perfil).filter((t) => {
+      if (!busca && util.mesDe(t.data) !== estado.mes) return false;
+      if (perfil !== 'casal') {
+        if (f.escopo === 'meus' && t.escopo !== perfil) return false;
+        if (f.escopo === 'casal' && t.escopo !== 'casal') return false;
+      }
+      if (f.categoria === '__transf') { if (t.tipo !== 'transferencia') return false; }
+      else if (f.categoria && t.categoria !== f.categoria) return false;
+      if (f.conta && t.contaId !== f.conta && t.contaDestinoId !== f.conta) return false;
+      if (f.entidade === '__sem') { if (t.entidadeId || t.tipo === 'transferencia') return false; }
+      else if (f.entidade && t.entidadeId !== f.entidade) return false;
+      if (f.status && t.status !== f.status) return false;
+      if (busca) {
+        const conta = store.conta(t.contaId);
+        const alvo = util.norm(`${t.descricao} ${t.obs || ''} ${store.nomeCategoria(t.categoria)} ${conta ? conta.nome : ''}`);
+        if (!alvo.includes(busca)) return false;
+      }
+      return true;
+    }).sort((a, b) => b.data.localeCompare(a.data) || String(b.criadoEm).localeCompare(String(a.criadoEm)));
+  }
+
+  function htmlLista() {
+    const lista = transacoesFiltradas();
+    const buscando = Boolean(estado.filtro.busca.trim());
+    if (!lista.length) {
+      const msg = buscando
+        ? 'Nada encontrado para essa busca.'
+        : `Nenhum lançamento em ${util.nomeMes(estado.mes).toLowerCase()}${filtrosAtivos() ? ' com esses filtros' : ''}.`;
+      return `
+        <div class="py-10 text-center">
+          <p class="text-sm text-white/70">${esc(msg)}</p>
+          ${filtrosAtivos()
+            ? '<button type="button" class="hc-btn hc-btn-sm mt-3" data-acao="limpar-filtros">Limpar filtros</button>'
+            : '<p class="text-xs text-white/45 mt-1.5">Use o lançamento rápido acima ou importe um extrato na aba Conciliação.</p>'}
+        </div>`;
+    }
+    const grupos = new Map();
+    lista.forEach((t) => {
+      if (!grupos.has(t.data)) grupos.set(t.data, []);
+      grupos.get(t.data).push(t);
+    });
+    let html = buscando ? `<p class="text-[11px] text-white/45 px-1.5 pt-2">${plural(lista.length, 'resultado', 'resultados')} em todos os meses</p>` : '';
+    grupos.forEach((ts, data) => {
+      const saidas = ts.filter((t) => t.tipo === 'despesa').reduce((s, t) => s + t.valor, 0);
+      html += `
+        <div class="hc-day-head">
+          <span>${esc(util.rotuloDia(data, buscando))}</span>
+          ${saidas ? `<span class="hc-money">−${brl(saidas)}</span>` : ''}
+        </div>
+        ${ts.map(htmlLinha).join('')}`;
+    });
+    return html;
+  }
+
+  function htmlLinha(t) {
+    const conta = store.conta(t.contaId);
+    const destino = t.contaDestinoId ? store.conta(t.contaDestinoId) : null;
+    const ent = t.entidadeId ? store.entidade(t.entidadeId) : null;
+    const icone = t.tipo === 'receita' ? 'entrada' : t.tipo === 'transferencia' ? 'transf' : 'saida';
+    const meta = t.tipo === 'transferencia'
+      ? `${conta ? conta.nome : '?'} → ${destino ? destino.nome : '?'}`
+      : [store.nomeCategoria(t.categoria), conta ? conta.nome : ''].filter(Boolean).join(' · ');
+    const pendente = t.status === 'pendente';
+    const rotuloStatus = pendente ? 'Pendente' : 'Conciliado';
+    const qtdDocs = store.documentosDaTransacao(t.id).filter((d) => store.podeVer(d.escopo, ctx.perfil)).length;
+    const clipe = qtdDocs ? ` · <span class="hc-accent-text" title="${plural(qtdDocs, 'comprovante no Cofre', 'comprovantes no Cofre')}">${ui.icone('clipe', 'w-3 h-3 inline -mt-0.5')}${qtdDocs > 1 ? qtdDocs : ''}</span>` : '';
+    return `
+      <div class="hc-row${estado.destaque === t.id ? ' is-novo' : ''}">
+        <button type="button" class="hc-row-main" data-acao="editar" data-id="${esc(t.id)}">
+          <span class="hc-row-ico is-${t.tipo}">${ui.icone(icone)}</span>
+          <span class="min-w-0 flex-1">
+            <span class="block text-[13.5px] font-medium text-white truncate">${esc(t.descricao || store.nomeCategoria(t.categoria))}</span>
+            <span class="block text-[11px] text-white/50 truncate">${esc(meta)}${ent ? ` · <span class="text-white/65">${esc(ent.nome)}</span>` : ''}${clipe}</span>
+          </span>
+          <span class="hidden md:inline-flex shrink-0">${htmlEscopo(t.escopo)}</span>
+          <span class="text-[13.5px] text-right shrink-0 pl-1">${htmlValor(t)}</span>
+        </button>
+        <button type="button" class="hc-status ${pendente ? 'is-pendente' : 'is-conciliado'}" data-acao="alternar-status" data-id="${esc(t.id)}"
+          title="${rotuloStatus} — clique para marcar como ${pendente ? 'conciliado' : 'pendente'}" aria-label="${rotuloStatus}. Alternar status de ${esc(t.descricao)}">
+          ${ui.icone(pendente ? 'relogio' : 'check', 'w-3 h-3')}<span class="hidden sm:inline">${rotuloStatus}</span>
+        </button>
+      </div>`;
+  }
+
+  /* ---------- Aba: Por categoria ---------- */
+  function agrupar(lista, chaveDe, nomeDe) {
+    const mapa = new Map();
+    lista.forEach((t) => {
+      const k = chaveDe(t);
+      const g = mapa.get(k) || { chave: k, nome: nomeDe(k), total: 0, qtd: 0, anterior: 0 };
+      g.total += t.valor;
+      g.qtd += 1;
+      mapa.set(k, g);
+    });
+    return [...mapa.values()].sort((a, b) => b.total - a.total);
+  }
+
+  function htmlAbaCategorias() {
+    const perfil = ctx.perfil;
+    const visiveis = store.transacoesVisiveis(perfil);
+    const doMes = (mes, tipo) => visiveis.filter((t) => t.tipo === tipo && util.mesDe(t.data) === mes);
+    const mesAnterior = util.addMeses(estado.mes, -1);
+    const desp = doMes(estado.mes, 'despesa');
+    const despAnt = doMes(mesAnterior, 'despesa');
+
+    const chaveCat = (t) => t.categoria || 'outros';
+    const chaveEnt = (t) => t.entidadeId || '__sem';
+    const nomeEnt = (k) => (k === '__sem' ? 'Sem vínculo' : ((store.entidade(k) || {}).nome || 'Entidade removida'));
+
+    const cats = agrupar(desp, chaveCat, (k) => store.nomeCategoria(k));
+    const catsAnt = new Map(agrupar(despAnt, chaveCat, (k) => k).map((g) => [g.chave, g.total]));
+    cats.forEach((g) => { g.anterior = catsAnt.get(g.chave) || 0; });
+
+    const ents = agrupar(desp, chaveEnt, nomeEnt);
+    const entsAnt = new Map(agrupar(despAnt, chaveEnt, (k) => k).map((g) => [g.chave, g.total]));
+    ents.forEach((g) => { g.anterior = entsAnt.get(g.chave) || 0; });
+
+    const recs = agrupar(doMes(estado.mes, 'receita'), (t) => t.categoria || 'outras_receitas', (k) => store.nomeCategoria(k));
+    const nomeMes = util.nomeMes(estado.mes).toLowerCase();
+
+    return `
+      ${htmlKpis()}
+      <div class="grid grid-cols-1 xl:grid-cols-5 gap-4">
+        <section class="hc-panel p-5 sm:p-6 xl:col-span-3">
+          ${htmlBarras({ titulo: 'Gastos por categoria', sub: `Saídas de ${nomeMes}. Clique numa barra para ver os lançamentos.`, itens: cats, filtro: 'categoria', vazio: 'Nenhuma saída neste mês.' })}
+        </section>
+        <div class="xl:col-span-2 space-y-4">
+          <section class="hc-panel p-5 sm:p-6">
+            ${htmlBarras({ titulo: 'Por entidade vinculada', sub: 'Quanto cada ativo (casa, carro, pet, projeto) consumiu.', itens: ents, filtro: 'entidade', vazio: 'Nenhuma saída neste mês.' })}
+          </section>
+          <section class="hc-panel p-5 sm:p-6">
+            ${htmlBarras({ titulo: 'Entradas por categoria', sub: `Receitas de ${nomeMes}.`, itens: recs, filtro: 'categoria', vazio: 'Nenhuma entrada neste mês.', semComparacao: true })}
+          </section>
+        </div>
+      </div>`;
+  }
+
+  /** Barras horizontais de uma série (uma cor só, ordenadas); valores sempre visíveis em texto. */
+  function htmlBarras({ titulo, sub, itens, filtro, vazio, semComparacao }) {
+    const total = itens.reduce((s, it) => s + it.total, 0);
+    const maximo = itens.reduce((m, it) => Math.max(m, it.total), 0);
+    const cabecalho = `
+      <div class="flex items-start justify-between gap-3 mb-3">
+        <div class="min-w-0">
+          <h3 class="text-sm font-semibold text-white">${esc(titulo)}</h3>
+          <p class="text-[11px] text-white/50 mt-0.5">${esc(sub)}</p>
+        </div>
+        ${total ? `<span class="hc-money text-sm font-semibold text-white shrink-0">${brl(total)}</span>` : ''}
+      </div>`;
+    if (!itens.length) return `${cabecalho}<p class="text-xs text-white/45 py-6 text-center">${esc(vazio)}</p>`;
+    return `
+      ${cabecalho}
+      <div class="relative" data-grafico>
+        ${itens.map((it) => {
+          const pct = total ? (it.total / total) * 100 : 0;
+          const largura = maximo ? Math.max(1.5, (it.total / maximo) * 100) : 0;
+          let comparacao = '';
+          if (!semComparacao) {
+            if (!it.anterior) comparacao = 'Sem gastos no mês anterior';
+            else {
+              const delta = Math.round(((it.total - it.anterior) / it.anterior) * 100);
+              comparacao = `${delta > 0 ? '+' : ''}${delta}% vs. mês anterior (${brl(it.anterior)})`;
+            }
+          }
+          const rotuloAcessivel = `${it.nome}: ${brl(it.total)}, ${pct.toFixed(0)}% do total, ${plural(it.qtd, 'lançamento', 'lançamentos')}`;
+          return `
+            <button type="button" class="hc-barra-linha" data-acao="filtrar-por" data-tipo="${filtro}" data-valor="${esc(it.chave)}"
+              data-tip-nome="${esc(it.nome)}" data-tip-valor="${esc(brl(it.total))}" data-tip-info="${esc(`${pct.toFixed(1).replace('.', ',')}% do total · ${plural(it.qtd, 'lançamento', 'lançamentos')}`)}" data-tip-comp="${esc(comparacao)}"
+              aria-label="${esc(rotuloAcessivel)}">
+              <span class="hc-barra-rotulo">${esc(it.nome)}</span>
+              <span class="hc-barra-trilho"><span class="hc-barra" style="width:${largura.toFixed(1)}%"></span></span>
+              <span class="hc-barra-valor hc-money">${brl(it.total)}</span>
+              <span class="hc-barra-pct">${pct.toFixed(0)}%</span>
+            </button>`;
+        }).join('')}
+        <div class="hc-tip" role="tooltip" hidden></div>
+      </div>`;
+  }
+
+  function htmlTooltip(linha) {
+    const d = linha.dataset;
+    return `<strong>${esc(d.tipNome)}</strong><span class="hc-money block text-white font-semibold">${esc(d.tipValor)}</span><span class="block">${esc(d.tipInfo)}</span>${d.tipComp ? `<span class="block text-white/55">${esc(d.tipComp)}</span>` : ''}`;
+  }
+
+  /* ---------- Aba: Conciliação ---------- */
+  function htmlAbaConciliacao() {
+    if (estado.conc) return htmlResultadoConciliacao();
+    const perfil = ctx.perfil;
+    const contas = store.contasLancaveis(perfil);
+    const contaSel = estado.filtro.conta || contaPadrao();
+    const pendPorConta = contas
+      .map((c) => ({ c, n: store.transacoes().filter((t) => t.status === 'pendente' && (t.contaId === c.id || t.contaDestinoId === c.id) && store.podeVer(t.escopo, perfil)).length }))
+      .filter((x) => x.n);
+    return `
+      <div class="grid grid-cols-1 xl:grid-cols-3 gap-4">
+        <section class="hc-panel p-5 sm:p-6 xl:col-span-2">
+          <h2 class="text-base font-bold text-white">Importar extrato ou fatura</h2>
+          <p class="text-xs text-white/55 mt-1 leading-relaxed">O Home Center cruza <b class="text-white/80">valor exato</b>, <b class="text-white/80">data com até ${JANELA_DIAS} dias de diferença</b> e semelhança da descrição. Nada é gravado antes de você revisar a simulação.</p>
+          <form id="fin-conc-form" class="mt-5 space-y-4">
+            <label class="block max-w-sm">
+              <span class="hc-label">Conta do extrato</span>
+              <select name="conta" class="hc-field" required>
+                ${contas.map((c) => opcao(c.id, `${c.nome} · ${tipoContaNome(c.tipo)}`, contaSel)).join('')}
+              </select>
+            </label>
+            <label class="hc-dropzone" data-dropzone>
+              <input type="file" name="arquivo" accept=".ofx,.qfx,.csv,.txt" class="sr-only">
+              <span class="hc-accent-text">${ui.icone('upload', 'w-6 h-6')}</span>
+              <span class="text-sm font-semibold text-white" data-nome-arquivo>Escolher arquivo OFX ou CSV</span>
+              <span class="text-[11px] text-white/50">Exportado do app ou internet banking (extrato da conta ou fatura do cartão)</span>
+            </label>
+            <details class="group">
+              <summary class="text-xs text-white/60 hover:text-white cursor-pointer select-none">Ou cole o conteúdo do CSV</summary>
+              <textarea name="colar" rows="5" class="hc-field hc-mono mt-2" placeholder="data;descrição;valor&#10;05/11/2026;SUPERMERCADO X;-236,40"></textarea>
+            </details>
+            <button type="submit" class="hc-btn hc-btn-accent !py-2.5">Simular conciliação</button>
+          </form>
+        </section>
+        <aside class="space-y-4">
+          <section class="hc-panel p-5 sm:p-6">
+            <h3 class="text-sm font-semibold text-white">Como funciona</h3>
+            <ol class="mt-3 space-y-2.5 text-xs text-white/65 leading-relaxed list-decimal pl-4">
+              <li><b class="text-white/85">Encontrados</b> viram <span class="text-emerald-300">conciliados</span>.</li>
+              <li><b class="text-white/85">Novos no extrato</b> são gastos que escaparam — você escolhe quais importar.</li>
+              <li><b class="text-white/85">Sem correspondência</b> são pendentes do período que o banco não mostrou (lançados na conta errada, valor diferente ou ainda não compensados).</li>
+            </ol>
+            <p class="text-[11px] text-white/45 mt-3">Importar o mesmo arquivo de novo não duplica nada. PDF entra junto com a leitura por IA.</p>
+          </section>
+          <section class="hc-panel p-5 sm:p-6">
+            <h3 class="text-sm font-semibold text-white">Pendentes por conta</h3>
+            ${pendPorConta.length ? `
+              <div class="mt-3 space-y-1.5">
+                ${pendPorConta.map(({ c, n }) => `
+                  <div class="flex items-center justify-between gap-2 text-xs">
+                    <span class="text-white/80 truncate">${esc(c.nome)}</span>
+                    <span class="hc-chip hc-chip-warn">${n}</span>
+                  </div>`).join('')}
+              </div>` : '<p class="text-xs text-white/50 mt-2">Tudo conciliado por aqui.</p>'}
+          </section>
+        </aside>
+      </div>`;
+  }
+
+  function htmlResultadoConciliacao() {
+    const c = estado.conc;
+    const r = c.resultado;
+    const conta = store.conta(c.contaId);
+    const aConciliar = r.encontrados.filter((e) => !e.jaConciliado).length;
+    const jaConciliados = r.encontrados.length - aConciliar;
+    const selecionados = c.selecionados.size;
+    const nadaAFazer = aConciliar + selecionados === 0;
+
+    const tile = (titulo, numero, nota, cor) => `
+      <div class="p-4 rounded-2xl bg-white/[0.03] border border-white/[0.08]">
+        <div class="text-xs text-white/55">${titulo}</div>
+        <div class="text-2xl font-bold mt-1 ${cor}">${numero}</div>
+        <div class="text-[11px] text-white/50 mt-1">${nota}</div>
+      </div>`;
+
+    const secNovos = r.novos.length ? `
+      <section class="hc-panel p-4 sm:p-5">
+        <div class="flex flex-wrap items-center justify-between gap-2 px-1">
+          <div>
+            <h3 class="text-sm font-semibold text-white">Novos no extrato</h3>
+            <p class="text-[11px] text-white/50">Não existem no Home Center. Marque os que devem entrar (já como conciliados).</p>
+          </div>
+          <div class="flex gap-1.5">
+            <button type="button" class="hc-btn hc-btn-sm" data-acao="conc-todos">Marcar todos</button>
+            <button type="button" class="hc-btn hc-btn-sm" data-acao="conc-nenhum">Nenhum</button>
+          </div>
+        </div>
+        <div class="mt-2 divide-y divide-white/[0.06]">
+          ${r.novos.map((n) => {
+            const tipo = n.linha.valor < 0 ? 'despesa' : 'receita';
+            const marcado = c.selecionados.has(n.i);
+            return `
+              <div class="hc-conc-linha${marcado ? '' : ' is-off'}">
+                <label class="flex items-start gap-3 min-w-0 flex-1 cursor-pointer">
+                  <input type="checkbox" class="hc-check mt-0.5" data-conc-novo="${n.i}"${marcado ? ' checked' : ''}>
+                  <span class="min-w-0">
+                    <span class="block text-[13px] text-white truncate">${esc(n.linha.descricao)}</span>
+                    <span class="block text-[11px] text-white/50">${util.fmtData(n.linha.data)}${c.dicas[n.i] ? ` · <span class="text-amber-300">${esc(c.dicas[n.i])}</span>` : ''}</span>
+                  </span>
+                </label>
+                <select class="hc-field !py-1.5 !text-xs w-full sm:w-52" data-conc-cat="${n.i}" aria-label="Categoria de ${esc(n.linha.descricao)}">${opcoesCategoria(tipo, c.categorias[n.i])}</select>
+                <span class="text-[13px] text-right sm:w-28 shrink-0">${htmlValorAssinado(n.linha.valor)}</span>
+              </div>`;
+          }).join('')}
+        </div>
+      </section>` : '';
+
+    const secEncontrados = r.encontrados.length ? `
+      <section class="hc-panel p-4 sm:p-5">
+        <div class="px-1">
+          <h3 class="text-sm font-semibold text-white">Encontrados no Home Center</h3>
+          <p class="text-[11px] text-white/50">Mesmo valor e data próxima. Os pendentes serão marcados como conciliados.</p>
+        </div>
+        <div class="mt-2 divide-y divide-white/[0.06]">
+          ${r.encontrados.map((e) => `
+            <div class="hc-conc-linha">
+              <div class="min-w-0 flex-1">
+                <span class="block text-[13px] text-white truncate">${esc(e.t.descricao)}</span>
+                <span class="block text-[11px] text-white/50 truncate">Extrato: ${esc(e.linha.descricao)} · ${util.fmtData(e.linha.data)}${e.dias ? ` (${Math.abs(e.dias)} ${Math.abs(e.dias) === 1 ? 'dia' : 'dias'} de diferença)` : ''}</span>
+              </div>
+              <span class="hc-chip ${e.jaConciliado ? '' : 'hc-chip-ok'} shrink-0">${e.jaConciliado ? 'Já conciliado' : 'Vai conciliar'}</span>
+              <span class="text-[13px] text-right sm:w-28 shrink-0">${htmlValorAssinado(e.linha.valor)}</span>
+            </div>`).join('')}
+        </div>
+      </section>` : '';
+
+    const secSemPar = r.semPar.length ? `
+      <section class="hc-panel p-4 sm:p-5">
+        <div class="px-1">
+          <h3 class="text-sm font-semibold text-white">Sem correspondência no extrato</h3>
+          <p class="text-[11px] text-white/50">Pendentes desta conta entre ${util.fmtData(r.inicio)} e ${util.fmtData(r.fim)} que o banco não mostrou. Clique para revisar.</p>
+        </div>
+        <div class="mt-2">${r.semPar.map(htmlLinha).join('')}</div>
+      </section>` : '';
+
+    return `
+      <section class="hc-panel p-5 sm:p-6">
+        <div class="flex flex-wrap items-start justify-between gap-3">
+          <div class="min-w-0">
+            <span class="hc-chip hc-chip-accent">Simulação — nada foi gravado ainda</span>
+            <h2 class="text-base font-bold text-white mt-2 truncate">${esc(conta ? conta.nome : 'Conta')} · ${esc(c.nome)}</h2>
+            <p class="text-xs text-white/55 mt-1">${plural(c.linhas.length, 'linha', 'linhas')} de ${util.fmtData(r.inicio)} a ${util.fmtData(r.fim)} · ${c.formato.toUpperCase()}${c.inverter ? ' · sinais invertidos (fatura)' : ''}</p>
+          </div>
+          <div class="flex flex-wrap gap-2">
+            ${c.formato === 'csv' ? '<button type="button" class="hc-btn hc-btn-sm" data-acao="conc-inverter" title="Use se as saídas apareceram como entradas (ou o contrário)">Inverter sinais</button>' : ''}
+            <button type="button" class="hc-btn hc-btn-sm" data-acao="conc-cancelar">Cancelar</button>
+            <button type="button" class="hc-btn hc-btn-accent" data-acao="conc-aplicar"${nadaAFazer ? ' disabled' : ''}>
+              ${nadaAFazer ? 'Nada para aplicar' : `Aplicar · ${aConciliar} + ${selecionados} novo${selecionados === 1 ? '' : 's'}`}
+            </button>
+          </div>
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 mt-5">
+          ${tile('Encontrados', r.encontrados.length, `${aConciliar} a conciliar · ${jaConciliados} já estavam`, 'text-emerald-300')}
+          ${tile('Novos no extrato', r.novos.length, `${selecionados} selecionado${selecionados === 1 ? '' : 's'} para importar`, 'hc-accent-text')}
+          ${tile('Sem correspondência', r.semPar.length, 'Pendentes do período fora do extrato', r.semPar.length ? 'text-amber-300' : 'text-white')}
+        </div>
+      </section>
+      ${secNovos}
+      ${secEncontrados}
+      ${secSemPar}`;
+  }
+
+  /* ---------- Aba: Contas e cadastros ---------- */
+  const ICONE_CONTA = { corrente: 'banco', cartao: 'cartao', poupanca: 'cofrinho', carteira: 'nota', beneficio: 'cartao' };
+  const ICONE_ENTIDADE = { casa: 'casa', carro: 'carro', pet: 'pet', pessoa: 'pessoa', projeto: 'pasta', caixinha: 'alvo' };
+
+  function htmlAbaCadastros() {
+    const perfil = ctx.perfil;
+    const contas = store.contasLancaveis(perfil);
+    const ents = store.entidadesLancaveis(perfil);
+    const ano = util.hoje().slice(0, 4);
+    const gastoNoAno = (id) => store.transacoes()
+      .filter((t) => t.entidadeId === id && t.tipo === 'despesa' && t.data.startsWith(ano) && store.podeVer(t.escopo, perfil))
+      .reduce((s, t) => s + t.valor, 0);
+    const meta = store.dados.config.metaMensal[perfil] || 0;
+    const temExemplo = store.temExemplo();
+
+    const linhaCadastro = (acao, id, icone, nome, sub, direita) => `
+      <button type="button" class="hc-row-main hc-row w-full" data-acao="${acao}" data-id="${esc(id)}">
+        <span class="hc-row-ico">${ui.icone(icone)}</span>
+        <span class="min-w-0 flex-1">
+          <span class="block text-[13.5px] font-medium text-white truncate">${esc(nome)}</span>
+          <span class="block text-[11px] text-white/50 truncate">${sub}</span>
+        </span>
+        <span class="text-right shrink-0">${direita}</span>
+      </button>`;
+
+    return `
+      <div class="grid grid-cols-1 xl:grid-cols-2 gap-4">
+        <section class="hc-panel p-5 sm:p-6">
+          <div class="flex items-start justify-between gap-3 mb-3">
+            <div>
+              <h2 class="text-sm font-semibold text-white">Contas e cartões</h2>
+              <p class="text-[11px] text-white/50 mt-0.5">Saldo = saldo inicial + entradas − saídas ± transferências.</p>
+            </div>
+            <button type="button" class="hc-btn hc-btn-accent hc-btn-sm" data-acao="nova-conta">${ui.icone('mais', 'w-3.5 h-3.5')} Nova conta</button>
+          </div>
+          ${contas.length ? contas.map((c) => {
+            const saldo = store.saldoConta(c.id);
+            const direita = c.tipo === 'cartao'
+              ? `<span class="hc-money text-[13px] font-semibold ${saldo < 0 ? 'text-white' : 'text-white/60'}">${brl(Math.max(0, -saldo))}</span><span class="block text-[10.5px] text-white/45">em aberto</span>`
+              : `<span class="hc-money text-[13px] font-semibold ${saldo < 0 ? 'text-rose-300' : 'text-white'}">${saldo < 0 ? '−' : ''}${brl(Math.abs(saldo))}</span><span class="block text-[10.5px] text-white/45">saldo</span>`;
+            return linhaCadastro('editar-conta', c.id, ICONE_CONTA[c.tipo] || 'cartao', c.nome, `${esc(tipoContaNome(c.tipo))} · ${esc(nomePerfil(c.dono))}${c.exemplo ? ' · exemplo' : ''}`, direita);
+          }).join('') : '<p class="text-xs text-white/50 py-4">Nenhuma conta cadastrada.</p>'}
+        </section>
+
+        <section class="hc-panel p-5 sm:p-6">
+          <div class="flex items-start justify-between gap-3 mb-3">
+            <div>
+              <h2 class="text-sm font-semibold text-white">Entidades</h2>
+              <p class="text-[11px] text-white/50 mt-0.5">Ativos e dependentes que recebem gastos: casa, carro, pet, pessoas, projetos.</p>
+            </div>
+            <button type="button" class="hc-btn hc-btn-accent hc-btn-sm" data-acao="nova-entidade">${ui.icone('mais', 'w-3.5 h-3.5')} Nova entidade</button>
+          </div>
+          ${ents.length ? ents.map((e) => linhaCadastro('editar-entidade', e.id, ICONE_ENTIDADE[e.tipo] || 'pasta', e.nome,
+            `${esc(tipoEntidadeNome(e.tipo))} · ${esc(nomePerfil(e.escopo))}${e.exemplo ? ' · exemplo' : ''}`,
+            `<span class="hc-money text-[13px] font-semibold text-white">${brl(gastoNoAno(e.id))}</span><span class="block text-[10.5px] text-white/45">gasto em ${ano}</span>`)).join('')
+            : '<p class="text-xs text-white/50 py-4">Nenhuma entidade ainda. Crie "Casa", "Carro" ou o nome do pet para vincular gastos automaticamente.</p>'}
+        </section>
+
+        <section class="hc-panel p-5 sm:p-6">
+          <h2 class="text-sm font-semibold text-white">Meta de gastos mensais</h2>
+          <p class="text-[11px] text-white/50 mt-0.5">Vale para o escopo ativo: <b class="text-white/80">${esc(nomePerfil(perfil))}</b>. Aparece no Início e nos indicadores do Financeiro.</p>
+          <form id="fin-meta-form" class="flex items-end gap-2 mt-4">
+            <label class="flex-1">
+              <span class="hc-label">Limite de saídas por mês (R$)</span>
+              <input name="meta" class="hc-field" inputmode="decimal" autocomplete="off" placeholder="Ex.: 4.500,00" value="${meta ? util.centavosParaTexto(meta) : ''}">
+            </label>
+            <button type="submit" class="hc-btn hc-btn-accent !py-2.5">Salvar</button>
+          </form>
+        </section>
+
+        <section class="hc-panel p-5 sm:p-6">
+          <h2 class="text-sm font-semibold text-white">Dados e backup</h2>
+          <p class="text-[11px] text-white/50 mt-0.5 leading-relaxed">Por enquanto os dados ficam <b class="text-white/80">só neste navegador</b>. Exporte um backup de vez em quando — limpar o histórico do navegador apaga tudo.</p>
+          ${store.erro ? '<p class="text-xs text-rose-300 mt-2">Atenção: o navegador recusou a última gravação. Exporte um backup agora.</p>' : ''}
+          <div class="flex flex-wrap gap-2 mt-4">
+            <button type="button" class="hc-btn" data-acao="exportar">${ui.icone('download', 'w-3.5 h-3.5')} Exportar backup</button>
+            <button type="button" class="hc-btn" data-acao="importar">${ui.icone('upload', 'w-3.5 h-3.5')} Restaurar backup</button>
+            <input type="file" id="fin-backup-arquivo" accept=".json,application/json" class="sr-only" tabindex="-1">
+            ${temExemplo
+              ? '<button type="button" class="hc-btn" data-acao="exemplo-remover">Remover dados de exemplo</button>'
+              : '<button type="button" class="hc-btn" data-acao="exemplo-carregar">Carregar dados de exemplo</button>'}
+            <button type="button" class="hc-btn hc-btn-danger" data-acao="apagar-tudo">${ui.icone('lixo', 'w-3.5 h-3.5')} Apagar dados financeiros</button>
+          </div>
+        </section>
+      </div>`;
+  }
+
+  /* ------------------------------------------------------------------------
+     FORMULÁRIOS (modais)
+     ------------------------------------------------------------------------ */
+  function escoposPermitidos(atual) {
+    const lista = ctx.perfil === 'casal' ? ['casal', 'perfil1', 'perfil2'] : ['casal', ctx.perfil];
+    if (atual && !lista.includes(atual)) lista.push(atual);
+    return lista.map((k) => [k, nomePerfil(k)]);
+  }
+
+  function abrirFormTransacao(existente, padrao) {
+    const perfil = ctx.perfil;
+    const novo = !existente;
+    const contaInicial = (padrao && padrao.contaId) || contaPadrao();
+    const t = existente ? Object.assign({}, existente) : Object.assign({
+      tipo: 'despesa', valor: 0, data: dataPadrao(), descricao: '', categoria: '', contaId: contaInicial,
+      contaDestinoId: '', entidadeId: '', escopo: escopoPadrao(contaInicial), status: statusPadrao(contaInicial), obs: '',
+    }, padrao || {});
+
+    const contas = store.contasLancaveis(perfil).slice();
+    [t.contaId, t.contaDestinoId].forEach((id) => {
+      const c = id && store.conta(id);
+      if (c && !contas.includes(c)) contas.push(c);
+    });
+    if (!contas.length) { ctx.toast('Cadastre uma conta primeiro.'); abrirFormConta(null); return; }
+    const ents = store.entidadesLancaveis(perfil).slice();
+    const entAtual = t.entidadeId && store.entidade(t.entidadeId);
+    if (entAtual && !ents.includes(entAtual)) ents.push(entAtual);
+
+    const opContas = (sel) => contas.map((c) => opcao(c.id, `${c.nome} · ${nomePerfil(c.dono)}`, sel)).join('');
+    const origemTexto = { manual: 'lançamento manual', rapido: 'lançamento rápido', importacao: 'importação de extrato' }[t.origem] || 'manual';
+
+    const corpo = `
+      <form class="space-y-4" novalidate>
+        ${ui.segmentado({ nome: 'tipo', valor: t.tipo, cheio: true, rotulo: 'Tipo de lançamento', opcoes: [['despesa', 'Saída'], ['receita', 'Entrada'], ['transferencia', 'Transferência']] })}
+        <div class="grid grid-cols-2 gap-3">
+          <label class="block">
+            <span class="hc-label">Valor (R$)</span>
+            <input class="hc-field !text-base font-semibold" name="valor" inputmode="decimal" autocomplete="off" placeholder="0,00" value="${t.valor ? util.centavosParaTexto(t.valor) : ''}" data-foco>
+          </label>
+          <label class="block">
+            <span class="hc-label">Data</span>
+            <input class="hc-field" type="date" name="data" value="${esc(t.data)}">
+          </label>
+        </div>
+        <label class="block">
+          <span class="hc-label">Descrição</span>
+          <input class="hc-field" name="descricao" maxlength="140" autocomplete="off" placeholder="Ex.: Supermercado, Salário, Conta de luz" value="${esc(t.descricao)}">
+        </label>
+        <label class="block" data-so="normal">
+          <span class="hc-label">Categoria</span>
+          <select class="hc-field" name="categoria">${opcoesCategoria(t.tipo === 'receita' ? 'receita' : 'despesa', t.categoria)}</select>
+        </label>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <label class="block">
+            <span class="hc-label" data-rotulo-conta>${t.tipo === 'transferencia' ? 'Sai da conta' : 'Conta'}</span>
+            <select class="hc-field" name="contaId">${opContas(t.contaId)}</select>
+          </label>
+          <label class="block" data-so="transf">
+            <span class="hc-label">Entra na conta</span>
+            <select class="hc-field" name="contaDestinoId"><option value="">Escolha…</option>${opContas(t.contaDestinoId)}</select>
+          </label>
+          <label class="block" data-so="normal">
+            <span class="hc-label">Vincular a</span>
+            <select class="hc-field" name="entidadeId">
+              <option value="">Nenhuma entidade</option>
+              ${ents.map((e) => opcao(e.id, e.nome, t.entidadeId)).join('')}
+            </select>
+          </label>
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <span class="hc-label">Quem vê</span>
+            ${ui.segmentado({ nome: 'escopo', valor: t.escopo, cheio: true, rotulo: 'Quem vê', opcoes: escoposPermitidos(t.escopo) })}
+          </div>
+          <div>
+            <span class="hc-label">Status</span>
+            ${ui.segmentado({ nome: 'status', valor: t.status, cheio: true, rotulo: 'Status', opcoes: [['pendente', 'Pendente'], ['conciliado', 'Conciliado']] })}
+          </div>
+        </div>
+        <label class="block">
+          <span class="hc-label">Observação (opcional)</span>
+          <input class="hc-field" name="obs" maxlength="500" autocomplete="off" value="${esc(t.obs || '')}">
+        </label>
+        ${existente && HC.cofre ? '<div data-docs-transacao></div>' : ''}
+        ${existente ? `<p class="text-[11px] text-white/40">Origem: ${origemTexto}${t.criadoEm ? ` · criado em ${util.fmtData(util.isoDe(new Date(t.criadoEm)))}` : ''}</p>` : ''}
+        <p class="text-xs text-rose-300 hidden" data-erro role="alert"></p>
+        <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
+          <div>${existente ? `<button type="button" class="hc-btn hc-btn-danger" data-excluir>${ui.icone('lixo', 'w-3.5 h-3.5')} Excluir</button>` : ''}</div>
+          <div class="flex gap-2">
+            <button type="button" class="hc-btn" data-cancelar>Cancelar</button>
+            <button type="submit" class="hc-btn hc-btn-accent">${novo ? 'Lançar' : 'Salvar'}</button>
+          </div>
+        </div>
+      </form>`;
+
+    ui.modal({
+      titulo: novo ? 'Novo lançamento' : 'Editar lançamento',
+      subtitulo: novo ? 'Entra uma única vez no livro-razão e alimenta os demais módulos.' : '',
+      corpo,
+      aoMontar: (painel, fechar) => {
+        const form = painel.querySelector('form');
+        const campo = (nome) => form.elements.namedItem(nome);
+        ui.ligarSegmentados(form);
+        let categoriaTocada = !novo || Boolean(padrao && padrao.categoria);
+        let entidadeTocada = !novo || Boolean(padrao && padrao.entidadeId);
+
+        const sugerirEntidade = () => {
+          if (entidadeTocada || campo('tipo').value === 'transferencia') return;
+          const e = store.sugerirEntidade(campo('categoria').value, campo('escopo').value);
+          campo('entidadeId').value = e ? e.id : '';
+        };
+        const sugerirCategoria = () => {
+          const tipo = campo('tipo').value;
+          if (categoriaTocada || tipo === 'transferencia') return;
+          const desc = campo('descricao').value.trim();
+          if (desc) campo('categoria').value = store.sugerirCategoria(desc, tipo);
+          sugerirEntidade();
+        };
+        const aplicarTipo = () => {
+          const tipo = campo('tipo').value;
+          form.querySelectorAll('[data-so="normal"]').forEach((el) => el.classList.toggle('hidden', tipo === 'transferencia'));
+          form.querySelectorAll('[data-so="transf"]').forEach((el) => el.classList.toggle('hidden', tipo !== 'transferencia'));
+          form.querySelector('[data-rotulo-conta]').textContent = tipo === 'transferencia' ? 'Sai da conta' : 'Conta';
+          if (tipo === 'transferencia') return;
+          const atual = campo('categoria').value;
+          campo('categoria').innerHTML = opcoesCategoria(tipo, atual);
+          if (!store.categoriaDoTipo(atual, tipo)) categoriaTocada = false;
+          sugerirCategoria();
+        };
+
+        campo('tipo').addEventListener('change', aplicarTipo);
+        campo('descricao').addEventListener('input', sugerirCategoria);
+        campo('categoria').addEventListener('change', () => { categoriaTocada = true; sugerirEntidade(); });
+        campo('entidadeId').addEventListener('change', () => { entidadeTocada = true; });
+        campo('escopo').addEventListener('change', sugerirEntidade);
+        campo('contaId').addEventListener('change', () => {
+          if (!novo) return;
+          ui.definirSegmentado(form, 'status', statusPadrao(campo('contaId').value));
+          ui.definirSegmentado(form, 'escopo', escopoPadrao(campo('contaId').value));
+        });
+        aplicarTipo();
+
+        // Comprovantes no Cofre ligados a este lançamento
+        const areaDocs = form.querySelector('[data-docs-transacao]');
+        if (areaDocs) {
+          const desenharDocs = () => {
+            const docs = store.documentosDaTransacao(t.id).filter((d) => store.podeVer(d.escopo, perfil));
+            areaDocs.innerHTML = `
+              <span class="hc-label">Comprovantes no Cofre</span>
+              <div class="flex flex-wrap items-center gap-1.5">
+                ${docs.map((d) => `<button type="button" class="hc-chip hover:border-white/30" data-doc="${esc(d.id)}" title="Abrir no Cofre">${ui.icone('clipe', 'w-3 h-3')} ${esc(d.titulo)}</button>`).join('')}
+                <button type="button" class="hc-btn hc-btn-sm" data-anexar>${ui.icone('mais', 'w-3 h-3')} Anexar documento</button>
+              </div>`;
+          };
+          const aposCofre = () => { desenharDocs(); atualizarLista(); };
+          areaDocs.addEventListener('click', (ev) => {
+            const chip = ev.target.closest('[data-doc]');
+            if (chip) { HC.cofre.editarDocumento(ctx, chip.dataset.doc, aposCofre); return; }
+            if (ev.target.closest('[data-anexar]')) {
+              HC.cofre.novoDocumento(ctx, {
+                transacaoId: t.id, entidadeId: t.entidadeId || '', escopo: t.escopo,
+                titulo: t.descricao, emissao: t.data, valor: t.valor,
+                // Anexado a um gasto é comprovante, a não ser que o nome diga outra coisa (ex.: "Seguro auto" → apólice)
+                tipo: store.sugerirTipoDocumento(t.descricao) === 'outros' ? 'comprovante' : store.sugerirTipoDocumento(t.descricao),
+              }, aposCofre);
+            }
+          });
+          desenharDocs();
+        }
+
+        form.querySelector('[data-cancelar]').addEventListener('click', fechar);
+        const btnExcluir = form.querySelector('[data-excluir]');
+        if (btnExcluir) {
+          btnExcluir.addEventListener('click', async () => {
+            const ok = await ui.confirmar({ titulo: 'Excluir lançamento?', mensagem: `"${t.descricao}" sai do livro-razão e dos módulos que o usam.`, rotulo: 'Excluir', perigo: true });
+            if (!ok) return;
+            store.removerTransacao(t.id);
+            fechar();
+            render(false);
+            ctx.toast('Lançamento excluído.');
+          });
+        }
+
+        form.addEventListener('submit', (ev) => {
+          ev.preventDefault();
+          const erro = form.querySelector('[data-erro]');
+          const falha = (msg, el) => {
+            erro.textContent = msg;
+            erro.classList.remove('hidden');
+            if (el) el.focus();
+          };
+          const tipo = campo('tipo').value;
+          const valor = util.lerValor(campo('valor').value);
+          if (!valor || valor <= 0) return falha('Informe um valor maior que zero.', campo('valor'));
+          if (!util.validaISO(campo('data').value)) return falha('Informe uma data válida.', campo('data'));
+          if (!campo('contaId').value) return falha('Escolha a conta.', campo('contaId'));
+          if (tipo === 'transferencia') {
+            if (!campo('contaDestinoId').value) return falha('Escolha a conta de destino.', campo('contaDestinoId'));
+            if (campo('contaDestinoId').value === campo('contaId').value) return falha('Origem e destino precisam ser contas diferentes.', campo('contaDestinoId'));
+          }
+          const categoria = tipo === 'transferencia' ? null : campo('categoria').value;
+          const descDigitada = campo('descricao').value.trim();
+          const descricao = descDigitada || (tipo === 'transferencia' ? 'Transferência entre contas' : store.nomeCategoria(categoria));
+          const salvo = store.salvarTransacao(Object.assign({}, existente || {}, {
+            tipo, valor, data: campo('data').value, descricao, categoria,
+            contaId: campo('contaId').value, contaDestinoId: campo('contaDestinoId').value || null,
+            entidadeId: tipo === 'transferencia' ? null : (campo('entidadeId').value || null),
+            escopo: campo('escopo').value, status: campo('status').value, obs: campo('obs').value,
+            autor: existente ? existente.autor : perfil, origem: existente ? existente.origem : 'manual',
+          }));
+          if (categoria && descDigitada && categoriaTocada) store.aprender(descDigitada, categoria);
+          estado.ultimaConta[perfil] = salvo.contaId;
+          estado.destaque = salvo.id;
+          if (novo) estado.mes = util.mesDe(salvo.data);
+          fechar();
+          render(false);
+          ctx.toast(novo ? toastValor(`Lançado: ${salvo.descricao}`, salvo.valor) : 'Lançamento atualizado.');
+        });
+      },
+    });
+  }
+
+  function abrirFormConta(existente) {
+    const c = existente ? Object.assign({}, existente) : { nome: '', tipo: 'corrente', dono: ctx.perfil, saldoInicial: 0 };
+    const uso = existente ? store.usoConta(existente.id) : 0;
+    const saldoTexto = c.saldoInicial ? `${c.saldoInicial < 0 ? '-' : ''}${util.centavosParaTexto(Math.abs(c.saldoInicial))}` : '';
+    const corpo = `
+      <form class="space-y-4" novalidate>
+        <label class="block">
+          <span class="hc-label">Nome</span>
+          <input class="hc-field" name="nome" maxlength="60" autocomplete="off" placeholder="Ex.: Nubank Casal, Itaú, Carteira" value="${esc(c.nome)}" data-foco>
+        </label>
+        <label class="block">
+          <span class="hc-label">Tipo</span>
+          <select class="hc-field" name="tipo">${HC.TIPOS_CONTA.map((t) => opcao(t.id, t.nome, c.tipo)).join('')}</select>
+        </label>
+        <div>
+          <span class="hc-label">De quem é</span>
+          ${ui.segmentado({ nome: 'dono', valor: c.dono, cheio: true, rotulo: 'Dono da conta', opcoes: escoposPermitidos(c.dono) })}
+        </div>
+        <label class="block">
+          <span class="hc-label">Saldo inicial (R$)</span>
+          <input class="hc-field" name="saldo" inputmode="decimal" autocomplete="off" placeholder="0,00" value="${esc(saldoTexto)}">
+          <span class="block text-[11px] text-white/45 mt-1.5">Saldo no dia em que você começou a usar o Home Center. Para cartão, deixe 0 (ou informe a fatura em aberto como negativo).</span>
+        </label>
+        <p class="text-xs text-rose-300 hidden" data-erro role="alert"></p>
+        <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
+          <div>${existente ? `<button type="button" class="hc-btn hc-btn-danger" data-excluir>${ui.icone('lixo', 'w-3.5 h-3.5')} Excluir</button>` : ''}</div>
+          <div class="flex gap-2">
+            <button type="button" class="hc-btn" data-cancelar>Cancelar</button>
+            <button type="submit" class="hc-btn hc-btn-accent">${existente ? 'Salvar' : 'Criar conta'}</button>
+          </div>
+        </div>
+      </form>`;
+
+    ui.modal({
+      titulo: existente ? 'Editar conta' : 'Nova conta',
+      subtitulo: existente ? (uso ? `${plural(uso, 'lançamento usa', 'lançamentos usam')} esta conta.` : '') : 'Conta corrente, cartão, poupança, carteira ou vale.',
+      largura: 'max-w-md',
+      corpo,
+      aoMontar: (painel, fechar) => {
+        const form = painel.querySelector('form');
+        ui.ligarSegmentados(form);
+        form.querySelector('[data-cancelar]').addEventListener('click', fechar);
+        const btnExcluir = form.querySelector('[data-excluir]');
+        if (btnExcluir) {
+          btnExcluir.addEventListener('click', async () => {
+            if (uso) { ctx.toast(`Esta conta tem ${plural(uso, 'lançamento', 'lançamentos')}. Exclua ou mova os lançamentos antes.`); return; }
+            const ok = await ui.confirmar({ titulo: 'Excluir conta?', mensagem: `"${c.nome}" será removida.`, rotulo: 'Excluir', perigo: true });
+            if (!ok) return;
+            store.removerConta(c.id);
+            fechar();
+            render(false);
+            ctx.toast('Conta excluída.');
+          });
+        }
+        form.addEventListener('submit', (ev) => {
+          ev.preventDefault();
+          const nome = form.elements.namedItem('nome').value.trim();
+          if (!nome) {
+            const erro = form.querySelector('[data-erro]');
+            erro.textContent = 'Dê um nome para a conta.';
+            erro.classList.remove('hidden');
+            form.elements.namedItem('nome').focus();
+            return;
+          }
+          const salva = store.salvarConta(Object.assign({}, existente || {}, {
+            nome,
+            tipo: form.elements.namedItem('tipo').value,
+            dono: form.elements.namedItem('dono').value,
+            saldoInicial: util.lerValor(form.elements.namedItem('saldo').value) || 0,
+          }));
+          if (!existente) estado.ultimaConta[ctx.perfil] = salva.id;
+          fechar();
+          render(false);
+          ctx.toast(existente ? 'Conta atualizada.' : `Conta "${salva.nome}" criada.`);
+        });
+      },
+    });
+  }
+
+  function abrirFormEntidade(existente) {
+    const e = existente ? Object.assign({}, existente) : { nome: '', tipo: 'casa', escopo: 'casal' };
+    const corpo = `
+      <form class="space-y-4" novalidate>
+        <label class="block">
+          <span class="hc-label">Nome</span>
+          <input class="hc-field" name="nome" maxlength="60" autocomplete="off" placeholder="Ex.: Apartamento, SUV, Thor, Viagem 2027" value="${esc(e.nome)}" data-foco>
+        </label>
+        <label class="block">
+          <span class="hc-label">Tipo</span>
+          <select class="hc-field" name="tipo">${HC.TIPOS_ENTIDADE.map((t) => opcao(t.id, t.nome, e.tipo)).join('')}</select>
+        </label>
+        <div>
+          <span class="hc-label">Quem vê</span>
+          ${ui.segmentado({ nome: 'escopo', valor: e.escopo, cheio: true, rotulo: 'Quem vê', opcoes: escoposPermitidos(e.escopo) })}
+        </div>
+        <p class="text-[11px] text-white/45 leading-relaxed">Quando existe só uma entidade de um tipo, os gastos combinam sozinhos: combustível e revisão → veículo; ração e veterinário → pet; energia, condomínio e reformas → casa.</p>
+        <p class="text-xs text-rose-300 hidden" data-erro role="alert"></p>
+        <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
+          <div>${existente ? `<button type="button" class="hc-btn hc-btn-danger" data-excluir>${ui.icone('lixo', 'w-3.5 h-3.5')} Excluir</button>` : ''}</div>
+          <div class="flex gap-2">
+            <button type="button" class="hc-btn" data-cancelar>Cancelar</button>
+            <button type="submit" class="hc-btn hc-btn-accent">${existente ? 'Salvar' : 'Criar entidade'}</button>
+          </div>
+        </div>
+      </form>`;
+
+    ui.modal({
+      titulo: existente ? 'Editar entidade' : 'Nova entidade',
+      subtitulo: 'Ativos e dependentes do casal: imóvel, veículo, pet, pessoa, projeto ou caixinha.',
+      largura: 'max-w-md',
+      corpo,
+      aoMontar: (painel, fechar) => {
+        const form = painel.querySelector('form');
+        ui.ligarSegmentados(form);
+        form.querySelector('[data-cancelar]').addEventListener('click', fechar);
+        const btnExcluir = form.querySelector('[data-excluir]');
+        if (btnExcluir) {
+          btnExcluir.addEventListener('click', async () => {
+            const ok = await ui.confirmar({ titulo: 'Excluir entidade?', mensagem: `"${e.nome}" será removida e os lançamentos vinculados ficarão sem vínculo (nenhum valor é apagado).`, rotulo: 'Excluir', perigo: true });
+            if (!ok) return;
+            store.removerEntidade(e.id);
+            fechar();
+            render(false);
+            ctx.toast('Entidade excluída.');
+          });
+        }
+        form.addEventListener('submit', (ev) => {
+          ev.preventDefault();
+          const nome = form.elements.namedItem('nome').value.trim();
+          if (!nome) {
+            const erro = form.querySelector('[data-erro]');
+            erro.textContent = 'Dê um nome para a entidade.';
+            erro.classList.remove('hidden');
+            form.elements.namedItem('nome').focus();
+            return;
+          }
+          store.salvarEntidade(Object.assign({}, existente || {}, {
+            nome,
+            tipo: form.elements.namedItem('tipo').value,
+            escopo: form.elements.namedItem('escopo').value,
+          }));
+          fechar();
+          render(false);
+          ctx.toast(existente ? 'Entidade atualizada.' : `Entidade "${nome}" criada.`);
+        });
+      },
+    });
+  }
+
+  /* ------------------------------------------------------------------------
+     EVENTOS (delegação no elemento raiz do módulo)
+     ------------------------------------------------------------------------ */
+  function ligarEventos() {
+    raiz.addEventListener('click', aoClicar);
+    raiz.addEventListener('change', aoMudar);
+    raiz.addEventListener('input', aoDigitar);
+    raiz.addEventListener('submit', aoEnviar);
+
+    // Arrastar e soltar o extrato na área de upload
+    const zona = raiz.querySelector('[data-dropzone]');
+    if (zona) {
+      ['dragenter', 'dragover'].forEach((tipo) => zona.addEventListener(tipo, (e) => { e.preventDefault(); zona.classList.add('is-over'); }));
+      ['dragleave', 'drop'].forEach((tipo) => zona.addEventListener(tipo, () => zona.classList.remove('is-over')));
+      zona.addEventListener('drop', (e) => {
+        e.preventDefault();
+        const input = zona.querySelector('input[type="file"]');
+        if (input && e.dataTransfer && e.dataTransfer.files.length) {
+          input.files = e.dataTransfer.files;
+          input.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+      });
+    }
+
+    raiz.querySelectorAll('[data-grafico]').forEach((grafico) => {
+      const tip = grafico.querySelector('.hc-tip');
+      const mostrar = (linha, x, y) => {
+        tip.innerHTML = htmlTooltip(linha);
+        tip.hidden = false;
+        const area = grafico.getBoundingClientRect();
+        let esquerda = x + 14;
+        if (esquerda + tip.offsetWidth > area.width) esquerda = x - tip.offsetWidth - 14;
+        tip.style.left = `${Math.max(0, esquerda)}px`;
+        tip.style.top = `${y + 14}px`;
+      };
+      grafico.addEventListener('mousemove', (e) => {
+        const linha = e.target.closest('.hc-barra-linha');
+        if (!linha) { tip.hidden = true; return; }
+        const area = grafico.getBoundingClientRect();
+        mostrar(linha, e.clientX - area.left, e.clientY - area.top);
+      });
+      grafico.addEventListener('mouseleave', () => { tip.hidden = true; });
+      grafico.addEventListener('focusin', (e) => {
+        const linha = e.target.closest('.hc-barra-linha');
+        if (linha) mostrar(linha, linha.offsetLeft + 24, linha.offsetTop + linha.offsetHeight - 10);
+      });
+      grafico.addEventListener('focusout', () => { tip.hidden = true; });
+    });
+  }
+
+  async function aoClicar(e) {
+    const alvo = e.target.closest('[data-acao]');
+    if (!alvo || !raiz.contains(alvo)) return;
+    const { acao, valor, id } = alvo.dataset;
+
+    switch (acao) {
+      case 'aba':
+        estado.aba = valor;
+        render(false);
+        ctx.viewport.scrollTop = 0;
+        break;
+      case 'mes':
+        estado.mes = util.addMeses(estado.mes, Number(valor));
+        render(false);
+        break;
+      case 'mes-atual':
+        estado.mes = util.mesAtual();
+        render(false);
+        break;
+      case 'nova-transacao':
+        abrirFormTransacao(null);
+        break;
+      case 'editar': {
+        const t = store.transacao(id);
+        if (t) abrirFormTransacao(t);
+        break;
+      }
+      case 'alternar-status': {
+        const t = store.transacao(id);
+        if (!t) break;
+        store.salvarTransacao(Object.assign({}, t, { status: t.status === 'pendente' ? 'conciliado' : 'pendente' }));
+        if (estado.conc) recalcularConciliacao();
+        render(false);
+        break;
+      }
+      case 'filtro-escopo':
+        estado.filtro.escopo = valor;
+        render(false);
+        break;
+      case 'limpar-filtros':
+        estado.filtro = filtroVazio();
+        render(false);
+        break;
+      case 'filtrar-por':
+        estado.filtro = filtroVazio();
+        if (alvo.dataset.tipo === 'entidade') estado.filtro.entidade = valor;
+        else estado.filtro.categoria = valor;
+        estado.aba = 'lancamentos';
+        render(false);
+        ctx.viewport.scrollTop = 0;
+        break;
+      case 'nova-conta':
+        abrirFormConta(null);
+        break;
+      case 'editar-conta': {
+        const c = store.conta(id);
+        if (c) abrirFormConta(c);
+        break;
+      }
+      case 'nova-entidade':
+        abrirFormEntidade(null);
+        break;
+      case 'editar-entidade': {
+        const en = store.entidade(id);
+        if (en) abrirFormEntidade(en);
+        break;
+      }
+      case 'exemplo-carregar':
+        store.carregarExemplo({ perfil1: ctx.nomePerfil('perfil1'), perfil2: ctx.nomePerfil('perfil2') });
+        estado.mes = util.mesAtual();
+        estado.aba = 'lancamentos';
+        render(false);
+        ctx.toast('Dados de exemplo carregados — remova quando quiser em Contas e cadastros.');
+        break;
+      case 'exemplo-remover': {
+        const ok = await ui.confirmar({ titulo: 'Remover dados de exemplo?', mensagem: 'Os lançamentos, contas e entidades de exemplo saem. O que você cadastrou continua (contas de exemplo que você usou são mantidas).', rotulo: 'Remover' });
+        if (!ok) return;
+        const n = store.removerExemplo();
+        render(false);
+        ctx.toast(`${plural(n, 'lançamento de exemplo removido', 'lançamentos de exemplo removidos')}.`);
+        break;
+      }
+      case 'exportar':
+        ui.baixarArquivo(`home-center-backup-${util.hoje()}.json`, JSON.stringify(store.exportar(), null, 2), 'application/json');
+        ctx.toast('Backup exportado.');
+        break;
+      case 'importar': {
+        const input = raiz.querySelector('#fin-backup-arquivo');
+        if (input) input.click();
+        break;
+      }
+      case 'apagar-tudo': {
+        const ok = await ui.confirmar({ titulo: 'Apagar todos os dados financeiros?', mensagem: 'Contas, entidades e lançamentos deste navegador serão apagados. Exporte um backup antes se quiser guardar. Não há como desfazer.', rotulo: 'Apagar tudo', perigo: true });
+        if (!ok) return;
+        store.apagarTudo();
+        estado.conc = null;
+        estado.filtro = filtroVazio();
+        render(false);
+        ctx.toast('Dados financeiros apagados.');
+        break;
+      }
+      case 'conc-cancelar':
+        estado.conc = null;
+        render(false);
+        break;
+      case 'conc-inverter':
+        if (!estado.conc) break;
+        estado.conc.inverter = !estado.conc.inverter;
+        recalcularConciliacao();
+        render(false);
+        break;
+      case 'conc-todos':
+        if (!estado.conc) break;
+        estado.conc.resultado.novos.forEach((n) => estado.conc.selecionados.add(n.i));
+        render(false);
+        break;
+      case 'conc-nenhum':
+        if (!estado.conc) break;
+        estado.conc.selecionados.clear();
+        render(false);
+        break;
+      case 'conc-aplicar':
+        aplicarConciliacao();
+        break;
+      default:
+        break;
+    }
+  }
+
+  async function aoMudar(e) {
+    const el = e.target;
+    const f = estado.filtro;
+    if (el.name === 'f-categoria') { f.categoria = el.value; render(false); return; }
+    if (el.name === 'f-conta') { f.conta = el.value; render(false); return; }
+    if (el.name === 'f-entidade') { f.entidade = el.value; render(false); return; }
+    if (el.name === 'f-status') { f.status = el.value; render(false); return; }
+
+    if (el.dataset.concNovo !== undefined && estado.conc) {
+      const i = Number(el.dataset.concNovo);
+      if (el.checked) estado.conc.selecionados.add(i);
+      else estado.conc.selecionados.delete(i);
+      render(false);
+      return;
+    }
+    if (el.dataset.concCat !== undefined && estado.conc) {
+      const i = Number(el.dataset.concCat);
+      estado.conc.categorias[i] = el.value;
+      estado.conc.categoriasTocadas.add(i);
+      return;
+    }
+    if (el.name === 'arquivo' && el.closest('#fin-conc-form')) {
+      const nome = el.files[0] ? el.files[0].name : 'Escolher arquivo OFX ou CSV';
+      const alvo = raiz.querySelector('[data-nome-arquivo]');
+      if (alvo) alvo.textContent = nome;
+      return;
+    }
+    if (el.id === 'fin-backup-arquivo' && el.files[0]) {
+      let obj = null;
+      try {
+        obj = JSON.parse(await ui.lerArquivoTexto(el.files[0]));
+      } catch (err) {
+        ctx.toast('Esse arquivo não é um backup válido do Home Center.');
+        el.value = '';
+        return;
+      }
+      el.value = '';
+      const ok = await ui.confirmar({ titulo: 'Restaurar backup?', mensagem: 'Os dados financeiros atuais deste navegador serão substituídos pelos do arquivo.', rotulo: 'Restaurar', perigo: true });
+      if (!ok) return;
+      if (store.importar(obj)) {
+        estado.conc = null;
+        estado.filtro = filtroVazio();
+        render(false);
+        ctx.toast('Backup restaurado.');
+      } else {
+        ctx.toast('Esse arquivo não é um backup válido do Home Center.');
+      }
+    }
+  }
+
+  function aoDigitar(e) {
+    const el = e.target;
+    if (el.id === 'fin-rapido-txt') {
+      const alvo = raiz.querySelector('#fin-rapido-preview');
+      if (alvo) alvo.innerHTML = htmlPreview(interpretar(el.value));
+      return;
+    }
+    if (el.name === 'f-busca') {
+      estado.filtro.busca = el.value;
+      atualizarLista();
+    }
+  }
+
+  function aoEnviar(e) {
+    const form = e.target;
+    if (form.id === 'fin-rapido') { e.preventDefault(); lancarRapido(); return; }
+    if (form.id === 'fin-conc-form') { e.preventDefault(); analisarExtrato(form); return; }
+    if (form.id === 'fin-meta-form') {
+      e.preventDefault();
+      const valor = util.lerValor(form.elements.namedItem('meta').value) || 0;
+      store.definirMeta(ctx.perfil, Math.abs(valor));
+      render(false);
+      ctx.toast(valor ? 'Meta mensal salva.' : 'Meta mensal removida.');
+    }
+  }
+
+  /* ------------------------------------------------------------------------
+     API PÚBLICA DO MÓDULO
+     ------------------------------------------------------------------------ */
+  HC.financeiro = {
+    /**
+     * Monta o módulo no viewport do app shell.
+     * contexto: { viewport, perfil, nomePerfil(k), corPerfil(k), privado(), toast(msg), irPara(modulo) }
+     */
+    montar(contexto) {
+      ctx = contexto;
+      if (ctx.perfil !== 'casal' && !['todos', 'meus', 'casal'].includes(estado.filtro.escopo)) estado.filtro.escopo = 'todos';
+      render(true);
+    },
+    // Exposto para testes manuais no console do navegador
+    _interno: { interpretar: (t) => (ctx ? interpretar(t) : null), lerExtrato, cruzar },
+  };
+})();
