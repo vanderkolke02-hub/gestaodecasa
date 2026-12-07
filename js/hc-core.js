@@ -55,21 +55,21 @@
   util.mesDe = (iso) => String(iso).slice(0, 7);
 
   /** Feriados nacionais do ano (fixos + Sexta-feira Santa), em AAAA-MM-DD. */
-  util.feriadosNacionais = (ano) => {
-    // Páscoa (algoritmo de Meeus/Jones/Butcher)
+  /** Domingo de Páscoa (algoritmo de Meeus/Jones/Butcher), em AAAA-MM-DD. */
+  util.pascoa = (ano) => {
     const a = ano % 19, b = Math.floor(ano / 100), c = ano % 100, d = Math.floor(b / 4), e = b % 4;
     const f = Math.floor((b + 8) / 25), g = Math.floor((b - f + 1) / 3), h = (19 * a + b - d - g + 15) % 30;
     const i = Math.floor(c / 4), k = c % 4, l = (32 + 2 * e + 2 * i - h - k) % 7, m = Math.floor((a + 11 * h + 22 * l) / 451);
     const mes = Math.floor((h + l - 7 * m + 114) / 31), dia = ((h + l - 7 * m + 114) % 31) + 1;
-    const pascoa = `${ano}-${pad(mes)}-${pad(dia)}`;
-    return ['01-01', '04-21', '05-01', '09-07', '10-12', '11-02', '11-15', '11-20', '12-25']
-      .map((md) => `${ano}-${md}`)
-      .concat(util.addDias(pascoa, -2)); // Sexta-feira Santa
+    return `${ano}-${pad(mes)}-${pad(dia)}`;
   };
-  /** Dias úteis do mês (seg–sex, ou seg–sáb), sem os feriados nacionais. */
-  util.diasUteis = (mes, comSabado) => {
+  util.feriadosNacionais = (ano) => ['01-01', '04-21', '05-01', '09-07', '10-12', '11-02', '11-15', '11-20', '12-25']
+    .map((md) => `${ano}-${md}`)
+    .concat(util.addDias(util.pascoa(ano), -2)); // Sexta-feira Santa
+  /** Dias úteis do mês (seg–sex, ou seg–sáb), sem os feriados (padrão: só os nacionais). */
+  util.diasUteis = (mes, comSabado, listaFeriados) => {
     const [y, m] = mes.split('-').map(Number);
-    const feriados = new Set(util.feriadosNacionais(y));
+    const feriados = new Set(listaFeriados || util.feriadosNacionais(y));
     const total = new Date(y, m, 0).getDate();
     let n = 0;
     for (let dia = 1; dia <= total; dia += 1) {
@@ -300,6 +300,8 @@
     if (!d.regras || typeof d.regras !== 'object') d.regras = {};
     d.config = Object.assign(dadosVazios().config, d.config || {});
     d.config.metaMensal = Object.assign({ casal: 0, perfil1: 0, perfil2: 0 }, d.config.metaMensal || {});
+    d.config.feriados = Object.assign({ locais: [], carnaval: false, corpus: false }, d.config.feriados || {});
+    if (!Array.isArray(d.config.feriados.locais)) d.config.feriados.locais = [];
     return d;
   }
 
@@ -517,12 +519,41 @@
       mudou();
       return limpo;
     },
+    /* ---------- Feriados (da família: nacionais + locais + opcionais) ---------- */
+    configFeriados: () => D().config.feriados,
+    salvarFeriados(cfg) {
+      const limpar = (x) => ({
+        data: /^(\d{4}-)?\d{2}-\d{2}$/.test(x.data || '') ? x.data : null,
+        nome: String(x.nome || '').trim().slice(0, 60) || 'Feriado',
+      });
+      D().config.feriados = {
+        locais: (Array.isArray(cfg.locais) ? cfg.locais : []).map(limpar).filter((x) => x.data)
+          .sort((a, b) => a.data.slice(-5).localeCompare(b.data.slice(-5))),
+        carnaval: Boolean(cfg.carnaval),
+        corpus: Boolean(cfg.corpus),
+        regiao: String(cfg.regiao || '').slice(0, 60),
+      };
+      mudou();
+    },
+    /** Todos os feriados do ano que valem para a família, em AAAA-MM-DD. */
+    feriados(ano) {
+      const cfg = D().config.feriados || {};
+      const lista = util.feriadosNacionais(ano);
+      (cfg.locais || []).forEach((f) => {
+        if (/^\d{2}-\d{2}$/.test(f.data)) lista.push(`${ano}-${f.data}`);           // todo ano
+        else if (String(f.data).startsWith(`${ano}-`)) lista.push(f.data);            // só naquele ano
+      });
+      const pascoa = util.pascoa(ano);
+      if (cfg.carnaval) lista.push(util.addDias(pascoa, -48), util.addDias(pascoa, -47)); // segunda e terça
+      if (cfg.corpus) lista.push(util.addDias(pascoa, 60));
+      return lista;
+    },
     /** Quanto o vale recebe num mês: { valor, dias } (dias só no modo diário). */
     valorRecarga(conta, mes) {
       const r = conta && conta.recarga;
       if (!r) return null;
       if (r.modo === 'fixo') return { valor: r.valor, dias: null };
-      const dias = util.diasUteis(mes, r.sabado);
+      const dias = util.diasUteis(mes, r.sabado, store.feriados(Number(mes.slice(0, 4))));
       return { valor: r.valor * dias, dias };
     },
     /**

@@ -1832,6 +1832,118 @@
     });
   }
 
+  /** Conjuntos prontos de feriados locais (estaduais + municipais). */
+  const FERIADOS_PRONTOS = {
+    'ce-fortaleza': {
+      regiao: 'Ceará · Fortaleza',
+      locais: [
+        { data: '03-19', nome: 'São José (Fortaleza)' },
+        { data: '03-25', nome: 'Data Magna do Ceará' },
+        { data: '08-15', nome: 'Nossa Senhora da Assunção (Fortaleza)' },
+      ],
+    },
+    'ce-estado': {
+      regiao: 'Ceará',
+      locais: [{ data: '03-25', nome: 'Data Magna do Ceará' }],
+    },
+  };
+
+  /** Feriados locais da família (valem para a recarga por dia útil dos vales). */
+  function abrirFeriados(aoSalvar) {
+    const atual = store.configFeriados();
+    const cfg = { locais: atual.locais.map((x) => Object.assign({}, x)), carnaval: atual.carnaval, corpus: atual.corpus, regiao: atual.regiao || '' };
+    const ano = Number(util.hoje().slice(0, 4));
+    const fmt = (data) => {
+      const [a, b, c] = data.split('-');
+      return c ? `${c}/${b}/${a}` : `${b}/${a}`; // MM-DD → DD/MM
+    };
+    const corpo = `
+      <div class="space-y-4" data-feriados>
+        <label class="block">
+          <span class="hc-label">Usar um conjunto pronto</span>
+          <select class="hc-field" data-pronto>
+            <option value="">Escolha…</option>
+            <option value="ce-fortaleza">Ceará · Fortaleza (19/03, 25/03, 15/08)</option>
+            <option value="ce-estado">Ceará · outras cidades (25/03)</option>
+            <option value="limpar">Só os nacionais</option>
+          </select>
+        </label>
+        <div>
+          <span class="hc-label">Feriados locais (todo ano)</span>
+          <div class="rounded-xl border border-white/[0.08] divide-y divide-white/[0.05]" data-lista></div>
+        </div>
+        <div class="grid grid-cols-[1fr_2fr_auto] gap-2 items-end">
+          <label class="block"><span class="hc-label">Data</span><input class="hc-field !py-1.5" type="date" data-nova-data></label>
+          <label class="block"><span class="hc-label">Nome</span><input class="hc-field !py-1.5" maxlength="60" placeholder="Ex.: Aniversário da cidade" data-novo-nome></label>
+          <button type="button" class="hc-btn" data-adicionar>${ui.icone('mais')} Pôr</button>
+        </div>
+        <label class="flex items-center gap-2 cursor-pointer text-[13px] text-white/85">
+          <input type="checkbox" class="hc-check" data-carnaval${cfg.carnaval ? ' checked' : ''}> Carnaval (segunda e terça) <span class="text-white/45 text-[11px]">· ponto facultativo</span>
+        </label>
+        <label class="flex items-center gap-2 cursor-pointer text-[13px] text-white/85">
+          <input type="checkbox" class="hc-check" data-corpus${cfg.corpus ? ' checked' : ''}> Corpus Christi <span class="text-white/45 text-[11px]">· ponto facultativo</span>
+        </label>
+        <p class="text-[11px] text-white/45 leading-relaxed">Os nacionais já contam sempre (inclusive a Sexta-feira Santa). Marque Carnaval e Corpus Christi se a empresa não trabalha nesses dias. Vale para a família toda.</p>
+        <div class="flex justify-end gap-2 pt-1">
+          <button type="button" class="hc-btn" data-cancelar>Cancelar</button>
+          <button type="button" class="hc-btn hc-btn-accent" data-salvar>Salvar feriados</button>
+        </div>
+      </div>`;
+    ui.modal({
+      titulo: 'Feriados locais',
+      subtitulo: `Usados para contar os dias úteis da recarga do vale (${ano}).`,
+      corpo,
+      largura: 'max-w-lg',
+      aoMontar: (painel, fechar) => {
+        const raizF = painel.querySelector('[data-feriados]');
+        const lista = raizF.querySelector('[data-lista]');
+        const desenhar = () => {
+          lista.innerHTML = cfg.locais.length
+            ? cfg.locais.map((f, i) => `
+                <div class="flex items-center gap-3 px-3 py-1.5 text-[13px]">
+                  <span class="text-white/60 w-12 shrink-0">${esc(fmt(f.data))}</span>
+                  <span class="flex-1 min-w-0 text-white/90 truncate">${esc(f.nome)}</span>
+                  <button type="button" class="hc-icon-btn" data-tirar="${i}" aria-label="Tirar ${esc(f.nome)}">${ui.icone('x', 'w-3.5 h-3.5')}</button>
+                </div>`).join('')
+            : '<p class="px-3 py-2.5 text-[12px] text-white/45">Nenhum feriado local — só os nacionais.</p>';
+        };
+        desenhar();
+        raizF.querySelector('[data-pronto]').addEventListener('change', (e) => {
+          const v = e.target.value;
+          if (v === 'limpar') { cfg.locais = []; cfg.regiao = ''; }
+          else if (FERIADOS_PRONTOS[v]) { cfg.locais = FERIADOS_PRONTOS[v].locais.map((x) => Object.assign({}, x)); cfg.regiao = FERIADOS_PRONTOS[v].regiao; }
+          desenhar();
+        });
+        lista.addEventListener('click', (e) => {
+          const b = e.target.closest('[data-tirar]');
+          if (!b) return;
+          cfg.locais.splice(Number(b.dataset.tirar), 1);
+          desenhar();
+        });
+        raizF.querySelector('[data-adicionar]').addEventListener('click', () => {
+          const data = raizF.querySelector('[data-nova-data]').value;
+          const nome = raizF.querySelector('[data-novo-nome]').value.trim();
+          if (!util.validaISO(data)) { ctx.toast('Escolha a data do feriado.'); return; }
+          const md = data.slice(5);
+          if (!cfg.locais.some((x) => x.data === md)) cfg.locais.push({ data: md, nome: nome || 'Feriado local' });
+          cfg.locais.sort((a, b) => a.data.localeCompare(b.data));
+          raizF.querySelector('[data-nova-data]').value = '';
+          raizF.querySelector('[data-novo-nome]').value = '';
+          desenhar();
+        });
+        raizF.querySelector('[data-cancelar]').addEventListener('click', fechar);
+        raizF.querySelector('[data-salvar]').addEventListener('click', () => {
+          cfg.carnaval = raizF.querySelector('[data-carnaval]').checked;
+          cfg.corpus = raizF.querySelector('[data-corpus]').checked;
+          store.salvarFeriados(cfg);
+          fechar();
+          ctx.toast('Feriados salvos.');
+          if (aoSalvar) aoSalvar();
+        });
+      },
+    });
+  }
+
   function abrirFormConta(existente) {
     const c = existente ? Object.assign({}, existente) : { nome: '', tipo: 'corrente', dono: ctx.perfil, saldoInicial: 0 };
     const uso = existente ? store.usoConta(existente.id) : 0;
@@ -1878,6 +1990,10 @@
             </label>
           </div>
           <p class="text-[11px] text-white/55 leading-relaxed" data-rec-previa></p>
+          <div class="flex flex-wrap items-center justify-between gap-2" data-rec-feriados>
+            <span class="text-[11px] text-white/50" data-rec-feriados-texto></span>
+            <button type="button" class="hc-btn hc-btn-sm" data-ajustar-feriados>${ui.icone('calendario', 'w-3.5 h-3.5')} Ajustar feriados</button>
+          </div>
         </fieldset>
         <p class="text-xs text-rose-300 hidden" data-erro role="alert"></p>
         <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
@@ -1922,11 +2038,20 @@
           const linhas = [0, 1].map((k) => {
             const mes = util.addMeses(mesAtual, k);
             if (r.modo === 'fixo') return `${util.nomeMes(mes)}: ${brl(r.valor)}`;
-            const dias = util.diasUteis(mes, r.sabado);
+            const dias = util.diasUteis(mes, r.sabado, store.feriados(Number(mes.slice(0, 4))));
             return `${util.nomeMes(mes)}: ${dias} dias úteis × ${brl(r.valor)} = ${brl(dias * r.valor)}`;
           });
-          previa.innerHTML = `${linhas.map(esc).join('<br>')}<br><span class="text-white/40">Entra sozinha no dia ${r.dia} de cada mês${r.modo === 'diario' ? ', já sem os feriados nacionais' : ''}.</span>`;
+          previa.innerHTML = `${linhas.map(esc).join('<br>')}<br><span class="text-white/40">Entra sozinha no dia ${r.dia} de cada mês${r.modo === 'diario' ? ', já sem os feriados' : ''}.</span>`;
         };
+        const atualizarTextoFeriados = () => {
+          const cfg = store.configFeriados();
+          const extras = [cfg.locais.length ? plural(cfg.locais.length, 'local', 'locais') : '', cfg.carnaval ? 'Carnaval' : '', cfg.corpus ? 'Corpus Christi' : ''].filter(Boolean);
+          form.querySelector('[data-rec-feriados-texto]').textContent = `Feriados: nacionais${extras.length ? ` + ${extras.join(' + ')}` : ' (sem os locais)'}${cfg.regiao ? ` · ${cfg.regiao}` : ''}`;
+          form.querySelector('[data-rec-feriados]').classList.toggle('hidden', campo('recModo').value !== 'diario');
+        };
+        form.addEventListener('change', atualizarTextoFeriados);
+        form.querySelector('[data-ajustar-feriados]').addEventListener('click', () => abrirFeriados(() => { atualizarTextoFeriados(); atualizarVale(); }));
+        atualizarTextoFeriados();
         form.addEventListener('change', atualizarVale);
         form.addEventListener('input', (ev) => { if (['recValor', 'recDia'].includes(ev.target.name)) atualizarVale(); });
         atualizarVale();
