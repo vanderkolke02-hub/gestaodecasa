@@ -511,7 +511,9 @@
           modo: r.modo,
           valor: Math.max(0, Math.round(Number(r.valor) || 0)),
           fixo: fixoMisto,
-          dia: Math.min(28, Math.max(1, Math.round(Number(r.dia) || 1))),
+          dia: Math.min(31, Math.max(1, Math.round(Number(r.dia) || 1))),
+          // Crédito no fim do mês anterior (ex.: 30/11) vale para o mês seguinte (dezembro)
+          antecipado: Boolean(r.antecipado),
           sabado: r.modo !== 'fixo' && Boolean(r.sabado),
           ultimoMes: /^\d{4}-\d{2}$/.test(r.ultimoMes || '') ? r.ultimoMes : null,
         };
@@ -565,10 +567,23 @@
      * Cada mês entra uma vez só (conta.recarga.ultimoMes); apagar o lançamento não o recria.
      * O id é fixo por conta+mês, então os dois logins não duplicam.
      */
+    /** Data em que cai o crédito do vale de um mês (o dia é ajustado ao fim do mês: 31 → 30/11). */
+    dataCreditoRecarga(r, mesRef) {
+      const mesCredito = r.antecipado ? util.addMeses(mesRef, -1) : mesRef;
+      const [y, m] = mesCredito.split('-').map(Number);
+      return `${mesCredito}-${pad(Math.min(r.dia, new Date(y, m, 0).getDate()))}`;
+    },
+    /** Meses de referência cuja recarga já deveria ter caído até hoje (no máximo o atual e o seguinte). */
+    recargasDevidas(r, hoje) {
+      hoje = hoje || util.hoje();
+      const mes = util.mesDe(hoje);
+      // Normal: só o mês atual, depois do dia do crédito.
+      // Antecipado: o atual (creditado no mês passado) e o seguinte, depois do dia do crédito.
+      const refs = r.antecipado ? [mes, util.addMeses(mes, 1)] : [mes];
+      return refs.filter((ref) => store.dataCreditoRecarga(r, ref) <= hoje);
+    },
     gerarRecargas() {
       const hoje = util.hoje();
-      const mes = util.mesDe(hoje);
-      const dia = Number(hoje.slice(8, 10));
       let n = 0;
       let mexeu = false;
       lote += 1;
@@ -577,20 +592,26 @@
           const r = c.recarga;
           if (c.tipo !== 'beneficio' || !r || (r.valor <= 0 && !(r.fixo > 0))) return;
           if (slotSessao && !podeVer(c.dono, slotSessao)) return;
-          if ((r.ultimoMes && r.ultimoMes >= mes) || dia < r.dia) return;
-          const calc = store.valorRecarga(c, mes);
-          const id = `rec_${c.id}_${mes}`;
-          if (!D().transacoes.some((t) => t.id === id)) {
-            store.salvarTransacao({
-              id, tipo: 'receita', valor: calc.valor, data: `${mes}-${pad(r.dia)}`,
-              descricao: `Recarga ${c.nome}${calc.dias ? ` (${calc.fixo ? 'fixo + ' : ''}${calc.dias} dias úteis)` : ''}`,
-              categoria: 'beneficios', contaId: c.id, escopo: c.dono, autor: c.dono,
-              status: 'pendente', origem: 'recarga',
-            });
-            n += 1;
-          }
-          r.ultimoMes = mes;
-          mexeu = true;
+          store.recargasDevidas(r, hoje).forEach((ref) => {
+            if (r.ultimoMes && r.ultimoMes >= ref) return;
+            const calc = store.valorRecarga(c, ref);
+            const id = `rec_${c.id}_${ref}`;
+            const credito = store.dataCreditoRecarga(r, ref);
+            if (!D().transacoes.some((t) => t.id === id)) {
+              store.salvarTransacao({
+                // Antecipado: conta no mês de referência; a data real do crédito fica guardada
+                id, tipo: 'receita', valor: calc.valor,
+                data: r.antecipado ? `${ref}-01` : credito,
+                dataCompra: r.antecipado ? credito : null,
+                descricao: `Recarga ${c.nome} · ${util.nomeMes(ref).split(' ')[0].toLowerCase()}${calc.dias ? ` (${calc.fixo ? 'fixo + ' : ''}${calc.dias} dias úteis)` : ''}`,
+                categoria: 'beneficios', contaId: c.id, escopo: c.dono, autor: c.dono,
+                status: 'pendente', origem: 'recarga', obs: 'Valor estimado — o extrato do vale corrige.',
+              });
+              n += 1;
+            }
+            r.ultimoMes = ref;
+            mexeu = true;
+          });
         });
       } finally {
         lote -= 1;
@@ -917,9 +938,10 @@
         .filter((t) => !apagar.has(t.id))
         .map((t) => {
           if (!reverter.includes(t)) return t;
+          const recarga = t.origem === 'recarga'; // recarga antecipada: fica no mês de referência
           return Object.assign({}, t, {
             status: 'pendente', importRef: null,
-            data: t.dataCompra || t.data, dataCompra: null, atualizadoEm: agora,
+            data: recarga ? t.data : (t.dataCompra || t.data), dataCompra: recarga ? t.dataCompra : null, atualizadoEm: agora,
           });
         });
       d.documentos.forEach((doc) => { if (doc.transacaoId && apagar.has(doc.transacaoId)) doc.transacaoId = null; });

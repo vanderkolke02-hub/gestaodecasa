@@ -577,11 +577,37 @@
     return cartoes.sort((a, b) => pontos(b) - pontos(a));
   }
 
+  /** Vale com crédito antecipado: o crédito que cai perto do fim do mês vale para o mês seguinte. */
+  function creditoAntecipado(conta, linha) {
+    const r = conta && conta.tipo === 'beneficio' && conta.recarga;
+    if (!r || !r.antecipado || linha.valor <= 0 || !util.validaISO(linha.data)) return null;
+    const mes = util.mesDe(linha.data);
+    const alvo = store.dataCreditoRecarga(r, util.addMeses(mes, 1)); // crédito esperado neste mês
+    return util.diffDias(linha.data, alvo) >= -5 ? `${util.addMeses(mes, 1)}-01` : null;
+  }
+
+  /** Recargas estimadas (pendentes) dos meses em que o extrato traz créditos novos marcados. */
+  function recargasParaTrocar(c) {
+    const conta = store.conta(c.contaId);
+    if (!conta || conta.tipo !== 'beneficio' || !c.resultado) return [];
+    const meses = new Set(c.resultado.novos
+      .filter((n) => n.linha.valor > 0 && c.selecionados.has(n.i))
+      .map((n) => util.mesDe(n.linha.data)));
+    const usadas = new Set(c.resultado.encontrados.map((e) => e.t.id));
+    return store.transacoes().filter((t) => t.origem === 'recarga' && t.status === 'pendente' && t.contaId === c.contaId
+      && !usadas.has(t.id) && meses.has(util.mesDe(t.data)));
+  }
+
   function recalcularConciliacao() {
     const c = estado.conc;
+    const contaConc = store.conta(c.contaId);
     c.linhas = c.brutas.map((l) => {
       const linha = Object.assign({}, l, { valor: c.inverter ? -l.valor : l.valor });
-      if (c.vencimento) {
+      const ref = creditoAntecipado(contaConc, linha);
+      if (ref) {
+        linha.dataCompra = linha.data;
+        linha.data = ref;
+      } else if (c.vencimento) {
         const compra = l.dataCompra || l.data;
         linha.data = c.vencimento;
         if (compra !== c.vencimento) linha.dataCompra = compra; else delete linha.dataCompra;
@@ -589,17 +615,21 @@
       return linha;
     });
     c.resultado = cruzar(c.linhas, c.contaId);
+    // A recarga estimada não é "sem correspondência": é trocada pelos créditos reais
+    c.resultado.semPar = c.resultado.semPar.filter((t) => t.origem !== 'recarga');
     c.selecionados = new Set();
     c.categorias = {};
     c.categoriasTocadas = new Set();
     c.dicas = {};
     c.transferencias = {};
     c.escopos = {}; // conta pessoal: cada linha pode virar "Casal" (padrão: dono da conta)
-    const conta = store.conta(c.contaId);
+    c.trocarRecarga = true; // vale: créditos reais substituem a recarga estimada
+    const conta = contaConc;
     const cartoes = cartoesParaPagamento(conta);
     c.resultado.novos.forEach((n) => {
       const tipo = n.linha.valor < 0 ? 'despesa' : 'receita';
-      c.categorias[n.i] = store.sugerirCategoria(n.linha.descricao, tipo);
+      c.categorias[n.i] = conta && conta.tipo === 'beneficio' && tipo === 'receita'
+        ? 'beneficios' : store.sugerirCategoria(n.linha.descricao, tipo);
       const pagamento = RE_PAGAMENTO_FATURA.test(util.norm(n.linha.descricao));
       if (pagamento && conta && conta.tipo !== 'cartao' && n.linha.valor < 0 && cartoes.length) {
         // Saída da conta para pagar a fatura → vira transferência para o cartão
@@ -842,7 +872,9 @@
     let nConciliados = 0;
     let nNovos = 0;
     let nMovidos = 0;
+    const trocar = c.trocarRecarga ? recargasParaTrocar(c) : [];
     store.emLote(() => {
+      trocar.forEach((t) => store.removerTransacao(t.id));
       c.resultado.encontrados.forEach((e) => {
         const t = store.transacao(e.t.id);
         if (!t) return;
@@ -880,6 +912,13 @@
         if (c.categoriasTocadas.has(n.i)) store.aprender(l.descricao, categoria);
         nNovos += 1;
       });
+      // Vale: o mês cujo crédito real entrou não deve ganhar recarga estimada depois
+      const rec = conta && conta.tipo === 'beneficio' && conta.recarga;
+      if (rec) {
+        const meses = c.resultado.novos.filter((n) => c.selecionados.has(n.i) && n.linha.valor > 0).map((n) => util.mesDe(n.linha.data)).sort();
+        const ultimo = meses[meses.length - 1];
+        if (ultimo && !(rec.ultimoMes && rec.ultimoMes >= ultimo)) store.salvarConta(Object.assign({}, conta, { recarga: Object.assign({}, rec, { ultimoMes: ultimo }) }));
+      }
     });
     const mesFinal = util.mesDe(c.resultado.fim);
     estado.conc = null;
@@ -888,7 +927,7 @@
     estado.filtro = Object.assign(filtroVazio(), { conta: c.contaId });
     render(false);
     ctx.viewport.scrollTop = 0;
-    ctx.toast(`Conciliação aplicada: ${plural(nConciliados, 'conciliado', 'conciliados')}, ${plural(nNovos, 'novo importado', 'novos importados')}${nMovidos ? `, ${plural(nMovidos, 'movido', 'movidos')} para o mês da fatura` : ''}.`);
+    ctx.toast(`Conciliação aplicada: ${plural(nConciliados, 'conciliado', 'conciliados')}, ${plural(nNovos, 'novo importado', 'novos importados')}${nMovidos ? `, ${plural(nMovidos, 'movido', 'movidos')} para o mês da fatura` : ''}${trocar.length ? `, ${plural(trocar.length, 'recarga estimada trocada', 'recargas estimadas trocadas')} pelo valor real` : ''}.`);
   }
 
   /* ------------------------------------------------------------------------
@@ -1133,7 +1172,7 @@
     const pendente = t.status === 'pendente';
     const rotuloStatus = pendente ? 'Pendente' : 'Conciliado';
     const qtdDocs = store.documentosDaTransacao(t.id).filter((d) => store.podeVer(d.escopo, ctx.perfil)).length;
-    const compra = t.dataCompra ? ` · compra ${util.fmtData(t.dataCompra)}` : '';
+    const compra = t.dataCompra ? ` · ${t.tipo === 'receita' ? 'crédito' : 'compra'} ${util.fmtData(t.dataCompra)}` : '';
     const clipe = qtdDocs ? ` · <span class="hc-accent-text" title="${plural(qtdDocs, 'comprovante no Cofre', 'comprovantes no Cofre')}">${ui.icone('clipe', 'w-3 h-3 inline -mt-0.5')}${qtdDocs > 1 ? qtdDocs : ''}</span>` : '';
     return `
       <div class="hc-row${estado.destaque === t.id ? ' is-novo' : ''}">
@@ -1354,7 +1393,7 @@
                   <input type="checkbox" class="hc-check mt-0.5" data-conc-novo="${n.i}"${marcado ? ' checked' : ''}>
                   <span class="min-w-0">
                     <span class="block text-[13px] text-white truncate">${esc(n.linha.descricao)}</span>
-                    <span class="block text-[11px] text-white/50">${util.fmtData(n.linha.data)}${c.dicas[n.i] ? ` · <span class="text-amber-300">${esc(c.dicas[n.i])}</span>` : ''}</span>
+                    <span class="block text-[11px] text-white/50">${util.fmtData(n.linha.data)}${n.linha.dataCompra && !c.vencimento ? ` · crédito em ${util.fmtData(n.linha.dataCompra)}` : ''}${c.dicas[n.i] ? ` · <span class="text-amber-300">${esc(c.dicas[n.i])}</span>` : ''}</span>
                   </span>
                 </label>
                 ${c.transferencias && c.transferencias[n.i]
@@ -1388,6 +1427,19 @@
               <span class="text-[13px] text-right sm:w-28 shrink-0">${htmlValorAssinado(e.linha.valor)}</span>
             </div>`).join('')}
         </div>
+      </section>` : '';
+
+    const estimadas = recargasParaTrocar(c);
+    const creditos = r.novos.filter((n) => n.linha.valor > 0 && c.selecionados.has(n.i));
+    const secRecarga = estimadas.length ? `
+      <section class="hc-panel p-4 sm:p-5">
+        <label class="flex items-start gap-3 cursor-pointer px-1">
+          <input type="checkbox" class="hc-check mt-0.5" data-conc-trocar${c.trocarRecarga ? ' checked' : ''}>
+          <span class="min-w-0">
+            <span class="block text-sm font-semibold text-white">Trocar a recarga estimada pelos créditos do extrato</span>
+            <span class="block text-[11px] text-white/55 mt-0.5">${estimadas.map((t) => `${esc(util.nomeMes(util.mesDe(t.data)))}: estimado ${brl(t.valor)}`).join(' · ')} → real ${brl(creditos.filter((n) => estimadas.some((t) => util.mesDe(t.data) === util.mesDe(n.linha.data))).reduce((s, n) => s + n.linha.valor, 0))} (${plural(creditos.length, 'crédito', 'créditos')}). A estimativa é apagada para não contar em dobro.</span>
+          </span>
+        </label>
       </section>` : '';
 
     const secSemPar = r.semPar.length ? `
@@ -1430,6 +1482,7 @@
         </div>
         ${htmlTotaisConciliacao(c, conta)}
       </section>
+      ${secRecarga}
       ${secNovos}
       ${secEncontrados}
       ${secSemPar}`;
@@ -1948,7 +2001,7 @@
     const c = existente ? Object.assign({}, existente) : { nome: '', tipo: 'corrente', dono: ctx.perfil, saldoInicial: 0 };
     const uso = existente ? store.usoConta(existente.id) : 0;
     const saldoTexto = c.saldoInicial ? `${c.saldoInicial < 0 ? '-' : ''}${util.centavosParaTexto(Math.abs(c.saldoInicial))}` : '';
-    const rec = Object.assign({ modo: 'nao', valor: 0, fixo: 0, dia: 1, sabado: false, ultimoMes: null }, c.recarga || {});
+    const rec = Object.assign({ modo: 'nao', valor: 0, fixo: 0, dia: 1, sabado: false, antecipado: false, ultimoMes: null }, c.recarga || {});
     const corpo = `
       <form class="space-y-4" novalidate>
         <label class="block">
@@ -1982,15 +2035,19 @@
             </label>
             <label class="block">
               <span class="hc-label">Dia do crédito</span>
-              <input class="hc-field" name="recDia" type="number" min="1" max="28" inputmode="numeric" value="${esc(rec.dia)}">
+              <input class="hc-field" name="recDia" type="number" min="1" max="31" inputmode="numeric" value="${esc(rec.dia)}">
             </label>
             <label class="col-span-2 block" data-rec-diario>
               <span class="hc-label">Dias que contam</span>
               <select class="hc-field" name="recSabado">${opcao('0', 'Segunda a sexta', rec.sabado ? '1' : '0')}${opcao('1', 'Segunda a sábado', rec.sabado ? '1' : '0')}</select>
             </label>
+            <label class="col-span-2 flex items-start gap-2 text-[12.5px] text-white/80 cursor-pointer">
+              <input type="checkbox" class="hc-check mt-0.5" name="recAntecipado"${rec.antecipado ? ' checked' : ''}>
+              <span>O crédito cai no mês anterior <span class="text-white/45">(ex.: crédito em 30/11 que é o vale de dezembro)</span></span>
+            </label>
             <label class="col-span-2 flex items-start gap-2 text-[12.5px] text-white/80 cursor-pointer" data-rec-agora>
               <input type="checkbox" class="hc-check mt-0.5" name="recAgora">
-              <span>Lançar já a recarga de ${esc(util.nomeMes(util.mesAtual()))} <span class="text-white/45">(deixe desmarcado se ela já está no saldo inicial)</span></span>
+              <span>Lançar já a recarga de <span data-rec-agora-mes></span> <span class="text-white/45">(deixe desmarcado se ela já está no saldo inicial)</span></span>
             </label>
           </div>
           <p class="text-[11px] text-white/55 leading-relaxed" data-rec-previa></p>
@@ -2020,14 +2077,21 @@
         form.querySelector('[data-cancelar]').addEventListener('click', fechar);
         const campo = (n) => form.elements.namedItem(n);
         const mesAtual = util.mesAtual();
-        const diaHoje = Number(util.hoje().slice(8, 10));
+        
         const lerRecarga = () => ({
           modo: campo('recModo').value,
           valor: util.lerValor(campo('recValor').value) || 0,
           fixo: util.lerValor(campo('recFixo').value) || 0,
-          dia: Math.min(28, Math.max(1, Number(campo('recDia').value) || 1)),
+          dia: Math.min(31, Math.max(1, Number(campo('recDia').value) || 1)),
           sabado: campo('recSabado').value === '1',
+          antecipado: campo('recAntecipado').checked,
         });
+        // Último mês de referência cujo crédito já caiu e que ainda não foi lançado
+        const pendenteAgora = (r) => {
+          const devidas = store.recargasDevidas(r);
+          const ultima = devidas[devidas.length - 1] || null;
+          return ultima && !(rec.ultimoMes && rec.ultimoMes >= ultima) ? ultima : null;
+        };
         const atualizarVale = () => {
           const ehVale = campo('tipo').value === 'beneficio';
           form.querySelector('[data-so-vale]').classList.toggle('hidden', !ehVale);
@@ -2037,19 +2101,21 @@
           form.querySelector('[data-rec-diario]').classList.toggle('hidden', !porDia);
           form.querySelector('[data-rec-fixo]').classList.toggle('hidden', r.modo !== 'misto');
           form.querySelector('[data-rec-rotulo]').textContent = porDia ? 'Valor por dia (R$)' : 'Valor por mês (R$)';
-          // Só pergunta se já passou o dia do crédito e este mês ainda não foi lançado
-          const jaLancado = rec.ultimoMes && rec.ultimoMes >= mesAtual;
-          form.querySelector('[data-rec-agora]').classList.toggle('hidden', jaLancado || diaHoje < r.dia);
+          // Só pergunta se o crédito de algum mês já caiu e ainda não foi lançado
+          const pend = pendenteAgora(r);
+          form.querySelector('[data-rec-agora]').classList.toggle('hidden', !pend);
+          if (pend) form.querySelector('[data-rec-agora-mes]').textContent = util.nomeMes(pend);
           const previa = form.querySelector('[data-rec-previa]');
           if (r.modo === 'nao' || (!r.valor && !(r.modo === 'misto' && r.fixo))) { previa.textContent = r.modo === 'nao' ? 'Sem recarga automática: lance os créditos à mão ou pela conciliação.' : ''; return; }
+          const base = r.antecipado ? util.addMeses(mesAtual, 1) : mesAtual;
           const linhas = [0, 1].map((k) => {
-            const mes = util.addMeses(mesAtual, k);
+            const mes = util.addMeses(base, k);
             if (r.modo === 'fixo') return `${util.nomeMes(mes)}: ${brl(r.valor)}`;
             const dias = util.diasUteis(mes, r.sabado, store.feriados(Number(mes.slice(0, 4))));
             if (r.modo === 'misto') return `${util.nomeMes(mes)}: ${brl(r.fixo)} + ${dias} dias úteis × ${brl(r.valor)} = ${brl(r.fixo + dias * r.valor)}`;
             return `${util.nomeMes(mes)}: ${dias} dias úteis × ${brl(r.valor)} = ${brl(dias * r.valor)}`;
           });
-          previa.innerHTML = `${linhas.map(esc).join('<br>')}<br><span class="text-white/40">Entra sozinha no dia ${r.dia} de cada mês${porDia ? ', já sem os feriados' : ''}.</span>`;
+          previa.innerHTML = `${linhas.map(esc).join('<br>')}<br><span class="text-white/40">${r.antecipado ? `Entra sozinha no dia ${r.dia} do mês anterior (ex.: ${util.fmtData(store.dataCreditoRecarga(r, base))} vale para ${util.nomeMes(base)}) e conta no mês de referência` : `Entra sozinha no dia ${r.dia} de cada mês`}${porDia ? ', já sem os feriados' : ''}. O extrato do vale corrige o valor.</span>`;
         };
         const atualizarTextoFeriados = () => {
           const cfg = store.configFeriados();
@@ -2095,9 +2161,12 @@
               campo('recValor').focus();
               return;
             }
-            // Mês já resolvido: o que já foi lançado, ou o atual se o dia passou e não pediu para lançar
-            let ultimoMes = rec.ultimoMes && rec.ultimoMes >= mesAtual ? rec.ultimoMes : null;
-            if (!ultimoMes && diaHoje >= r.dia && !campo('recAgora').checked) ultimoMes = mesAtual;
+            // Mês já resolvido: o que já foi lançado; se há crédito pendente e não pediu para lançar, ele também
+            const devidas = store.recargasDevidas(r);
+            let ultimoMes = rec.ultimoMes || null;
+            const pend = pendenteAgora(r);
+            if (pend) ultimoMes = campo('recAgora').checked ? util.addMeses(pend, -1) : pend;
+            else if (!ultimoMes && devidas.length) ultimoMes = devidas[devidas.length - 1];
             recarga = Object.assign({}, r, { ultimoMes });
           }
           const salva = store.salvarConta(Object.assign({}, existente || {}, {
@@ -2111,7 +2180,7 @@
           if (!existente) estado.ultimaConta[ctx.perfil] = salva.id;
           fechar();
           render(false);
-          ctx.toast(`${existente ? 'Conta atualizada.' : `Conta "${salva.nome}" criada.`}${novas ? ` Recarga de ${util.nomeMes(mesAtual)} lançada.` : ''}`);
+          ctx.toast(`${existente ? 'Conta atualizada.' : `Conta "${salva.nome}" criada.`}${novas ? ` Recarga lançada (${plural(novas, 'lançamento', 'lançamentos')}).` : ''}`);
         });
       },
     });
@@ -2382,6 +2451,10 @@
       if (el.checked) estado.conc.selecionados.add(i);
       else estado.conc.selecionados.delete(i);
       render(false);
+      return;
+    }
+    if (el.dataset.concTrocar !== undefined && estado.conc) {
+      estado.conc.trocarRecarga = el.checked;
       return;
     }
     if (el.dataset.concTransf !== undefined && estado.conc) {
