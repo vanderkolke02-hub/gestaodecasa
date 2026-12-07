@@ -531,11 +531,120 @@
     });
   }
 
+  /* PDF com senha: abre no próprio aparelho (pdf.js) e manda só o texto à IA.
+     A senha nunca sai do aparelho e não é guardada. */
+  const PDFJS_BASE = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/legacy/build/';
+  let pdfjsPromessa = null;
+  function carregarPdfjs() {
+    if (!pdfjsPromessa) {
+      pdfjsPromessa = import(`${PDFJS_BASE}pdf.min.mjs`).then((lib) => {
+        lib.GlobalWorkerOptions.workerSrc = `${PDFJS_BASE}pdf.worker.min.mjs`;
+        return lib;
+      }).catch((err) => {
+        pdfjsPromessa = null;
+        throw new Error('Não consegui carregar o leitor de PDF. Confira a internet e tente de novo.');
+      });
+    }
+    return pdfjsPromessa;
+  }
+
+  function pdfProtegido(bytes) {
+    // Procura "/Encrypt" no arquivo (PDFs com senha ou restrição)
+    const alvo = [47, 69, 110, 99, 114, 121, 112, 116];
+    outer: for (let i = 0; i <= bytes.length - alvo.length; i++) {
+      for (let k = 0; k < alvo.length; k++) if (bytes[i + k] !== alvo[k]) continue outer;
+      return true;
+    }
+    return false;
+  }
+
+  function pedirSenhaPdf(nomeArquivo, errou) {
+    return new Promise((resolve) => {
+      let respondido = false;
+      ui.modal({
+        titulo: 'PDF protegido por senha',
+        subtitulo: nomeArquivo,
+        largura: 'max-w-md',
+        corpo: `
+          <form data-senha-pdf class="space-y-4" novalidate>
+            <p class="text-xs text-white/65 leading-relaxed">Bancos costumam usar os primeiros dígitos do CPF. O arquivo é aberto aqui no aparelho: a senha não é enviada nem guardada.</p>
+            <label class="block"><span class="hc-label">Senha do PDF</span>
+              <input name="senha" type="password" class="hc-field" autocomplete="off" inputmode="text" data-foco></label>
+            ${errou ? '<p class="text-xs text-rose-300" role="alert">Senha incorreta. Tente de novo.</p>' : ''}
+            <div class="flex justify-end gap-2">
+              <button type="button" class="hc-btn" data-cancelar>Cancelar</button>
+              <button type="submit" class="hc-btn hc-btn-accent">Abrir PDF</button>
+            </div>
+          </form>`,
+        aoFechar: () => { if (!respondido) { respondido = true; resolve(null); } },
+        aoMontar: (painel, fechar) => {
+          const form = painel.querySelector('[data-senha-pdf]');
+          form.addEventListener('submit', (e) => {
+            e.preventDefault();
+            const senha = form.elements.senha.value;
+            if (!senha) return;
+            respondido = true;
+            resolve(senha);
+            fechar();
+          });
+          painel.querySelector('[data-cancelar]').addEventListener('click', fechar);
+        },
+      });
+    });
+  }
+
+  /** Abre o PDF (pedindo a senha se precisar) e devolve o texto, linha a linha, de todas as páginas. */
+  async function textoDoPdfProtegido(bytes, nomeArquivo) {
+    const lib = await carregarPdfjs();
+    let senha;
+    let errou = false;
+    let doc = null;
+    while (!doc) {
+      try {
+        doc = await lib.getDocument({ data: bytes.slice(), password: senha, isEvalSupported: false }).promise;
+      } catch (err) {
+        if (err && err.name === 'PasswordException') {
+          senha = await pedirSenhaPdf(nomeArquivo, errou);
+          if (senha == null) throw new Error('Leitura cancelada.');
+          errou = true;
+          continue;
+        }
+        throw new Error('Não consegui abrir esse PDF.');
+      }
+    }
+    const paginas = [];
+    for (let n = 1; n <= doc.numPages; n++) {
+      const pagina = await doc.getPage(n);
+      const conteudo = await pagina.getTextContent();
+      const linhas = new Map();
+      conteudo.items.forEach((it) => {
+        if (!it.str || !it.str.trim()) return;
+        const y = Math.round(it.transform[5] / 3);
+        if (!linhas.has(y)) linhas.set(y, []);
+        linhas.get(y).push({ x: it.transform[4], s: it.str });
+      });
+      const texto = [...linhas.entries()]
+        .sort((a, b) => b[0] - a[0])
+        .map(([, itens]) => itens.sort((a, b) => a.x - b.x).map((i) => i.s.trim()).join('  '))
+        .join('\n');
+      paginas.push(`--- Página ${n} ---\n${texto}`);
+    }
+    await doc.destroy();
+    const total = paginas.join('\n\n');
+    if (total.replace(/--- Página \d+ ---/g, '').trim().length < 20) {
+      throw new Error('Esse PDF é só imagem (escaneado). Exporte o extrato em OFX, CSV ou PDF sem senha.');
+    }
+    return total;
+  }
+
   async function lerPdfComIA(arquivo, tipo) {
     if (!pdfDisponivel()) throw new Error('A leitura de PDF por IA funciona com o login na nuvem. Aqui, exporte o extrato em OFX ou CSV.');
     if (arquivo.size > 15 * 1024 * 1024) throw new Error('PDF grande demais (máx. 15 MB).');
-    const pdf = await arquivoEmBase64(arquivo);
-    const { data, error } = await window.HC.nuvem.cliente.functions.invoke('ler-pdf', { body: { pdf, tipo } });
+    const bytes = new Uint8Array(await arquivo.arrayBuffer());
+    const corpo = { tipo };
+    if (pdfProtegido(bytes)) corpo.texto = await textoDoPdfProtegido(bytes, arquivo.name);
+    else corpo.pdf = await arquivoEmBase64(arquivo);
+    const { data, error } = await window.HC.nuvem.cliente.functions.invoke('ler-pdf', { body: corpo });
     if (error) {
       let msg = '';
       try { msg = (await error.context.json()).erro; } catch (e) { /* sem corpo */ }

@@ -63,9 +63,13 @@ Deno.serve(async (req) => {
     if (!familia) return resposta({ erro: 'Entre numa família para ler PDFs.' }, 403);
 
     // 2) Entrada
-    const { pdf, tipo } = await req.json();
-    if (typeof pdf !== 'string' || !pdf) return resposta({ erro: 'Envie o PDF.' }, 400);
-    if (pdf.length * 0.75 > LIMITE_BYTES) return resposta({ erro: 'PDF grande demais (máx. 15 MB).' }, 413);
+    // pdf: arquivo em base64 · texto: conteúdo já extraído no aparelho (PDF com senha)
+    const { pdf, texto: textoPdf, tipo } = await req.json();
+    const temPdf = typeof pdf === 'string' && pdf.length > 0;
+    const temTexto = typeof textoPdf === 'string' && textoPdf.trim().length > 0;
+    if (!temPdf && !temTexto) return resposta({ erro: 'Envie o PDF.' }, 400);
+    if (temPdf && pdf.length * 0.75 > LIMITE_BYTES) return resposta({ erro: 'PDF grande demais (máx. 15 MB).' }, 413);
+    if (temTexto && textoPdf.length > 400000) return resposta({ erro: 'Texto do PDF grande demais.' }, 413);
     const prompt = PROMPTS[tipo] || PROMPTS.extrato;
 
     const chave = Deno.env.get('GEMINI_API_KEY');
@@ -75,7 +79,15 @@ Deno.serve(async (req) => {
 
     // 3) Gemini — se um modelo estiver ocupado/indisponível, tenta o próximo
     const pedido = JSON.stringify({
-      contents: [{ parts: [{ text: prompt }, { inline_data: { mime_type: 'application/pdf', data: pdf } }] }],
+      contents: [{
+        parts: temPdf
+          ? [{ text: prompt }, { inline_data: { mime_type: 'application/pdf', data: pdf } }]
+          : [{ text: `${prompt}
+
+O texto abaixo foi extraído do PDF (as colunas de cada linha estão separadas por espaços):
+
+${textoPdf}` }],
+      }],
       generationConfig: { responseMimeType: 'application/json', temperature: 0 },
     });
     let corpo: any = {};
