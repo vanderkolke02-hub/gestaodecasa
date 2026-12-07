@@ -1433,7 +1433,9 @@
     };
     ui.modal({
       titulo: 'Zerar importações do banco',
-      subtitulo: 'Apaga o que veio de extratos e faturas (OFX, CSV ou PDF). O que você lançou à mão continua.',
+      subtitulo: store.slotSessao
+        ? 'Apaga só o que VOCÊ importou de extratos e faturas (OFX, CSV ou PDF). O que você lançou à mão continua, e o que a outra pessoa importou não é mexido.'
+        : 'Apaga o que veio de extratos e faturas (OFX, CSV ou PDF). O que você lançou à mão continua.',
       largura: 'max-w-md',
       corpo: `
         <form data-zerar class="space-y-4" novalidate>
@@ -1443,7 +1445,7 @@
               ${contas.map((c) => opcao(c.id, `${c.nome} · ${tipoContaNome(c.tipo)}`, '')).join('')}
             </select></label>
           <p class="text-xs text-white/70 leading-relaxed" data-resumo>${esc(resumo(''))}</p>
-          ${store.slotSessao ? '<p class="text-[11px] text-white/45">Vale para a família: o que é do casal some para os dois. O pessoal de outra pessoa não é afetado.</p>' : ''}
+          ${store.slotSessao ? '<p class="text-[11px] text-white/45">O que você importou numa conta do casal some para os dois; importações da outra pessoa ficam intactas.</p>' : ''}
           <div class="flex justify-end gap-2">
             <button type="button" class="hc-btn" data-cancelar>Cancelar</button>
             <button type="submit" class="hc-btn hc-btn-danger">Zerar</button>

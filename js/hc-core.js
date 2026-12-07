@@ -512,6 +512,8 @@
         entidadeId: tipo === 'transferencia' ? null : (t.entidadeId || null),
         escopo: ESCOPOS.includes(t.escopo) ? t.escopo : 'casal',
         autor: t.autor || 'casal',
+        // Quem criou (slot do login: perfil1/perfil2). Não muda quando outra pessoa edita.
+        criadoPor: t.criadoPor || ((D().transacoes.find((x) => t.id && x.id === t.id) || {}).criadoPor) || slotSessao || null,
         status: t.status === 'conciliado' ? 'conciliado' : 'pendente',
         origem: t.origem || 'manual',
         importRef: t.importRef || null,
@@ -691,7 +693,12 @@
     desfazerImportacoes(contaId, perfil, simular) {
       const d = D();
       const daConta = (t) => !contaId || t.contaId === contaId || t.contaDestinoId === contaId;
-      const alvo = (t) => podeVer(t.escopo, perfil) && daConta(t);
+      // Logado: só mexe no que a própria pessoa criou. Registros antigos (sem criadoPor)
+      // contam como de quem estava no perfil ao lançar (ou do casal, antes dos logins).
+      const meu = (t) => !slotSessao
+        || t.criadoPor === slotSessao
+        || (!t.criadoPor && (t.autor === slotSessao || t.autor === 'casal'));
+      const alvo = (t) => podeVer(t.escopo, perfil) && daConta(t) && meu(t);
       const apagar = new Set(d.transacoes.filter((t) => alvo(t) && t.origem === 'importacao').map((t) => t.id));
       const reverter = d.transacoes.filter((t) => alvo(t) && !apagar.has(t.id) && (t.importRef || t.dataCompra));
       if (simular) return { apagados: apagar.size, revertidos: reverter.length };
