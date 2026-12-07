@@ -579,7 +579,15 @@
 
   function recalcularConciliacao() {
     const c = estado.conc;
-    c.linhas = c.brutas.map((l) => Object.assign({}, l, { valor: c.inverter ? -l.valor : l.valor }));
+    c.linhas = c.brutas.map((l) => {
+      const linha = Object.assign({}, l, { valor: c.inverter ? -l.valor : l.valor });
+      if (c.vencimento) {
+        const compra = l.dataCompra || l.data;
+        linha.data = c.vencimento;
+        if (compra !== c.vencimento) linha.dataCompra = compra; else delete linha.dataCompra;
+      }
+      return linha;
+    });
     c.resultado = cruzar(c.linhas, c.contaId);
     c.selecionados = new Set();
     c.categorias = {};
@@ -750,15 +758,26 @@
       const descricao = String(l.descricao || 'Sem descrição');
       const base = `${l.data}|${valor}|${util.chaveDescricao(descricao)}`;
       ocorrencias[base] = (ocorrencias[base] || 0) + 1;
-      const linha = { data: l.data, descricao, valor, ref: `pdf:${base}#${ocorrencias[base]}` };
-      if (vencimento && util.validaISO(l.data) && l.data !== vencimento) {
-        linha.dataCompra = l.data;
-        linha.data = vencimento;
-      }
-      return linha;
+      // A data fica a da compra; a simulação leva tudo para o vencimento (recalcularConciliacao)
+      return { data: l.data, descricao, valor, ref: `pdf:${base}#${ocorrencias[base]}` };
     }).filter((l) => util.validaISO(l.data) && l.valor);
     const total = Number(data && data.total);
-    return { formato: 'pdf', linhas, total: Number.isFinite(total) && total > 0 ? Math.round(total * 100) : null };
+    return { formato: 'pdf', linhas, vencimento, total: Number.isFinite(total) && total > 0 ? Math.round(total * 100) : null };
+  }
+
+  /**
+   * Fatura de cartão: todas as compras contam no mês do vencimento (a data da compra fica guardada).
+   * Usa o vencimento lido do PDF; sem ele, estima o mês seguinte à última compra (a pessoa confere).
+   */
+  function definirVencimento(c, conta, lido) {
+    if (!conta || conta.tipo !== 'cartao') return;
+    if (util.validaISO(lido)) { c.vencimento = lido; c.vencimentoEstimado = false; return; }
+    const datas = c.brutas.map((l) => l.data).filter((d) => util.validaISO(d)).sort();
+    if (!datas.length) return;
+    const [a, m] = datas[datas.length - 1].split('-').map(Number);
+    const prox = m === 12 ? [a + 1, 1] : [a, m + 1];
+    c.vencimento = `${prox[0]}-${String(prox[1]).padStart(2, '0')}-10`;
+    c.vencimentoEstimado = true;
   }
 
   async function analisarExtrato(form) {
@@ -778,6 +797,7 @@
           const lido = await lerPdfComIA(arquivo, conta && conta.tipo === 'cartao' ? 'fatura' : 'extrato');
           if (!lido.linhas.length) { ctx.toast('A IA não encontrou lançamentos nesse PDF.'); return; }
           estado.conc = { contaId, nome: arquivo.name, formato: 'pdf', brutas: lido.linhas, inverter: false, totalDocumento: lido.total };
+          definirVencimento(estado.conc, conta, lido.vencimento);
           recalcularConciliacao();
           render(false);
           ctx.viewport.scrollTop = 0;
@@ -808,6 +828,7 @@
     // Faturas em CSV (ex.: Nubank) trazem gastos como valores positivos
     const inverter = lido.formato === 'csv' && conta && conta.tipo === 'cartao' && positivos > lido.linhas.length / 2;
     estado.conc = { contaId, nome, formato: lido.formato, brutas: lido.linhas, inverter };
+    definirVencimento(estado.conc, conta, null);
     recalcularConciliacao();
     render(false);
     ctx.viewport.scrollTop = 0;
@@ -820,6 +841,7 @@
     const escopo = conta ? conta.dono : 'casal';
     let nConciliados = 0;
     let nNovos = 0;
+    let nMovidos = 0;
     store.emLote(() => {
       c.resultado.encontrados.forEach((e) => {
         const t = store.transacao(e.t.id);
@@ -831,6 +853,7 @@
         if (e.jaConciliado && !mudaMes) return;
         store.salvarTransacao(Object.assign({}, t, { status: 'conciliado', importRef: t.importRef || e.linha.ref || null }, mudaMes || {}));
         if (!e.jaConciliado) nConciliados += 1;
+        else nMovidos += 1;
       });
       c.resultado.novos.forEach((n) => {
         if (!c.selecionados.has(n.i)) return;
@@ -865,7 +888,7 @@
     estado.filtro = Object.assign(filtroVazio(), { conta: c.contaId });
     render(false);
     ctx.viewport.scrollTop = 0;
-    ctx.toast(`Conciliação aplicada: ${plural(nConciliados, 'conciliado', 'conciliados')}, ${plural(nNovos, 'novo importado', 'novos importados')}.`);
+    ctx.toast(`Conciliação aplicada: ${plural(nConciliados, 'conciliado', 'conciliados')}, ${plural(nNovos, 'novo importado', 'novos importados')}${nMovidos ? `, ${plural(nMovidos, 'movido', 'movidos')} para o mês da fatura` : ''}.`);
   }
 
   /* ------------------------------------------------------------------------
@@ -1296,7 +1319,9 @@
     const aConciliar = r.encontrados.filter((e) => !e.jaConciliado).length;
     const jaConciliados = r.encontrados.length - aConciliar;
     const selecionados = c.selecionados.size;
-    const nadaAFazer = aConciliar + selecionados === 0;
+    // Já conciliados que estão no mês errado (fatura): mudam para o mês do vencimento
+    const aMover = r.encontrados.filter((e) => e.jaConciliado && e.linha.dataCompra && e.t.data !== e.linha.data).length;
+    const nadaAFazer = aConciliar + selecionados + aMover === 0;
 
     const tile = (titulo, numero, nota, cor) => `
       <div class="p-4 rounded-2xl bg-white/[0.03] border border-white/[0.08]">
@@ -1380,18 +1405,26 @@
           <div class="min-w-0">
             <span class="hc-chip hc-chip-accent">Simulação — nada foi gravado ainda</span>
             <h2 class="text-base font-bold text-white mt-2 truncate">${esc(conta ? conta.nome : 'Conta')} · ${esc(c.nome)}</h2>
-            <p class="text-xs text-white/55 mt-1">${plural(c.linhas.length, 'linha', 'linhas')} de ${util.fmtData(r.inicio)} a ${util.fmtData(r.fim)} · ${c.formato.toUpperCase()}${c.inverter ? ' · sinais invertidos (fatura)' : ''}</p>
+            <p class="text-xs text-white/55 mt-1">${plural(c.linhas.length, 'linha', 'linhas')}${c.vencimento ? '' : ` de ${util.fmtData(r.inicio)} a ${util.fmtData(r.fim)}`} · ${c.formato.toUpperCase()}${c.inverter ? ' · sinais invertidos (fatura)' : ''}</p>
+            ${c.vencimento ? `
+              <label class="mt-3 flex flex-wrap items-center gap-2">
+                <span class="text-xs text-white/70">Vencimento da fatura</span>
+                <input type="date" class="hc-field !py-1 !text-xs !w-auto" data-conc-venc value="${esc(c.vencimento)}">
+                <span class="text-[11px] ${c.vencimentoEstimado ? 'text-amber-300' : 'text-white/50'}">${c.vencimentoEstimado
+                  ? 'Estimado (não veio do PDF) — confira. Todas as compras entram neste mês.'
+                  : 'Lido da fatura. Todas as compras entram neste mês; a data da compra fica guardada.'}</span>
+              </label>` : ''}
           </div>
           <div class="flex flex-wrap gap-2">
             ${c.formato !== 'ofx' ? '<button type="button" class="hc-btn hc-btn-sm" data-acao="conc-inverter" title="Use se as saídas apareceram como entradas (ou o contrário)">Inverter sinais</button>' : ''}
             <button type="button" class="hc-btn hc-btn-sm" data-acao="conc-cancelar">Cancelar</button>
             <button type="button" class="hc-btn hc-btn-accent" data-acao="conc-aplicar"${nadaAFazer ? ' disabled' : ''}>
-              ${nadaAFazer ? 'Nada para aplicar' : `Aplicar · ${aConciliar} + ${selecionados} novo${selecionados === 1 ? '' : 's'}`}
+              ${nadaAFazer ? 'Nada para aplicar' : `Aplicar · ${aConciliar} + ${selecionados} novo${selecionados === 1 ? '' : 's'}${aMover ? ` · ${aMover} para o mês da fatura` : ''}`}
             </button>
           </div>
         </div>
         <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 mt-5">
-          ${tile('Encontrados', r.encontrados.length, `${aConciliar} a conciliar · ${jaConciliados} já estavam`, 'text-emerald-300')}
+          ${tile('Encontrados', r.encontrados.length, `${aConciliar} a conciliar · ${jaConciliados} já estavam${aMover ? ` · ${aMover} mudam para o mês da fatura` : ''}`, 'text-emerald-300')}
           ${tile('Novos no extrato', r.novos.length, `${selecionados} selecionado${selecionados === 1 ? '' : 's'} para importar`, 'hc-accent-text')}
           ${tile('Sem correspondência', r.semPar.length, 'Pendentes do período fora do extrato', r.semPar.length ? 'text-amber-300' : 'text-white')}
         </div>
@@ -2147,6 +2180,14 @@
     }
     if (el.dataset.concTransf !== undefined && estado.conc) {
       estado.conc.transferencias[Number(el.dataset.concTransf)] = el.value;
+      return;
+    }
+    if (el.dataset.concVenc !== undefined && estado.conc) {
+      if (!util.validaISO(el.value)) return;
+      estado.conc.vencimento = el.value;
+      estado.conc.vencimentoEstimado = false;
+      recalcularConciliacao();
+      render(false);
       return;
     }
     if (el.dataset.concEscopo !== undefined && estado.conc) {
