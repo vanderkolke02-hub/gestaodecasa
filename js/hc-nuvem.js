@@ -366,9 +366,33 @@
   }
 
   // Voltou para o app depois de um tempo: recarrega tudo (pega o que o tempo real possa ter perdido)
-  document.addEventListener('visibilitychange', () => {
+  // Nunca recarrega por cima de alterações locais que ainda não chegaram à nuvem.
+  function temAlteracaoLocal() {
+    if (!espelho) return false;
+    const d = store.dados;
+    return Object.keys(TABELAS).some((t) => d[t].length !== espelho[t].size
+      || d[t].some((x) => espelho[t].get(x.id) !== JSON.stringify(x)))
+      || jsonFamilia(d) !== espelho.familia;
+  }
+
+  // Fechar/recarregar a página com algo ainda não salvo: tenta enviar e avisa
+  window.addEventListener('beforeunload', (e) => {
+    if (!contexto || !temAlteracaoLocal()) return;
+    clearTimeout(timerSync);
+    sincronizar();
+    e.preventDefault();
+    e.returnValue = '';
+  });
+
+  document.addEventListener('visibilitychange', async () => {
     if (document.visibilityState !== 'visible' || !contexto || !contexto.membro) return;
     if (Date.now() - ultimaCarga < 60000 || sincronizando || status === 'salvando') return;
+    if (temAlteracaoLocal()) {
+      // Primeiro envia o que está pendente; se não conseguir, mantém a tela como está
+      clearTimeout(timerSync);
+      await sincronizar();
+      if (status !== 'ok' || temAlteracaoLocal()) return;
+    }
     carregarTudo(contexto.user, contexto.membro).then(avisarRemoto).catch((err) => definirStatus('erro', traduzir(err)));
   });
 
