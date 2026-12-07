@@ -70,7 +70,67 @@
   }
 
   const opcao = (valor, texto, selecionado) => `<option value="${esc(valor)}"${valor === selecionado ? ' selected' : ''}>${esc(texto)}</option>`;
-  const opcoesCategoria = (tipo, sel) => (HC.CATEGORIAS[tipo] || HC.CATEGORIAS.despesa).map((c) => opcao(c.id, c.nome, sel)).join('');
+  const opcoesCategoria = (tipo, sel, comNova) => store.categorias(tipo).map((c) => opcao(c.id, c.nome, sel)).join('')
+    + (comNova ? `<option value="__nova__" data-tipo-cat="${tipo === 'receita' ? 'receita' : 'despesa'}">+ Nova categoria…</option>` : '');
+
+  /* "+ Nova categoria…" em qualquer seletor de categoria (lista, formulário ou conciliação) */
+  function pedirNomeCategoria(tipo) {
+    return new Promise((resolve) => {
+      let respondido = false;
+      ui.modal({
+        titulo: tipo === 'receita' ? 'Nova categoria de entrada' : 'Nova categoria de gasto',
+        subtitulo: 'Fica disponível para toda a família.',
+        largura: 'max-w-md',
+        corpo: `
+          <form data-nova-cat class="space-y-4" novalidate>
+            <label class="block"><span class="hc-label">Nome</span>
+              <input name="nome" class="hc-field" maxlength="40" autocomplete="off" placeholder="Ex.: Pix entre nós, Academia, Dízimo" data-foco></label>
+            <div class="flex justify-end gap-2">
+              <button type="button" class="hc-btn" data-cancelar>Cancelar</button>
+              <button type="submit" class="hc-btn hc-btn-accent">Criar</button>
+            </div>
+          </form>`,
+        aoFechar: () => { if (!respondido) { respondido = true; resolve(null); } },
+        aoMontar: (painel, fechar) => {
+          const form = painel.querySelector('[data-nova-cat]');
+          form.addEventListener('submit', (e) => {
+            e.preventDefault();
+            const nome = form.elements.nome.value.trim();
+            if (!nome) return;
+            respondido = true;
+            resolve(nome);
+            fechar();
+          });
+          painel.querySelector('[data-cancelar]').addEventListener('click', fechar);
+        },
+      });
+    });
+  }
+
+  document.addEventListener('focusin', (e) => {
+    const el = e.target;
+    if (el && el.tagName === 'SELECT' && el.querySelector('option[value="__nova__"]')) el.dataset.valorAnterior = el.value;
+  }, true);
+
+  document.addEventListener('change', async (e) => {
+    const el = e.target;
+    if (!el || el.tagName !== 'SELECT' || el.value !== '__nova__') return;
+    e.stopImmediatePropagation();
+    const tipo = el.selectedOptions[0].dataset.tipoCat || 'despesa';
+    const padrao = [...el.options].find((o) => o.defaultSelected && o.value !== '__nova__');
+    const anterior = el.dataset.valorAnterior && el.dataset.valorAnterior !== '__nova__'
+      ? el.dataset.valorAnterior
+      : (padrao ? padrao.value : null);
+    const nome = await pedirNomeCategoria(tipo);
+    const id = nome ? store.criarCategoria(nome, tipo) : null;
+    el.innerHTML = opcoesCategoria(tipo, id || anterior, true);
+    if (!id && anterior) el.value = anterior;
+    el.dataset.valorAnterior = el.value;
+    if (id) {
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+      ctx && ctx.toast && ctx.toast(`Categoria "${store.nomeCategoria(id)}" criada.`);
+    }
+  }, true);
 
   function contaPadrao() {
     const perfil = ctx.perfil;
@@ -1250,7 +1310,7 @@
                       <select class="hc-field !py-1.5 !text-xs w-full" data-conc-transf="${n.i}" aria-label="Cartão pago por ${esc(n.linha.descricao)}">
                         ${cartoesParaPagamento(store.conta(c.contaId)).map((x) => opcao(x.id, x.nome, c.transferencias[n.i])).join('')}
                       </select></label>`
-                  : `<select class="hc-field !py-1.5 !text-xs w-full sm:w-52" data-conc-cat="${n.i}" aria-label="Categoria de ${esc(n.linha.descricao)}">${opcoesCategoria(tipo, c.categorias[n.i])}</select>`}
+                  : `<select class="hc-field !py-1.5 !text-xs w-full sm:w-52" data-conc-cat="${n.i}" aria-label="Categoria de ${esc(n.linha.descricao)}">${opcoesCategoria(tipo, c.categorias[n.i], true)}</select>`}
                 <span class="text-[13px] text-right sm:w-28 shrink-0">${htmlValorAssinado(n.linha.valor)}</span>
               </div>`;
           }).join('')}
@@ -1478,7 +1538,7 @@
         </label>
         <label class="block" data-so="normal">
           <span class="hc-label">Categoria</span>
-          <select class="hc-field" name="categoria">${opcoesCategoria(t.tipo === 'receita' ? 'receita' : 'despesa', t.categoria)}</select>
+          <select class="hc-field" name="categoria">${opcoesCategoria(t.tipo === 'receita' ? 'receita' : 'despesa', t.categoria, true)}</select>
         </label>
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <label class="block">
@@ -1553,7 +1613,7 @@
           form.querySelector('[data-rotulo-conta]').textContent = tipo === 'transferencia' ? 'Sai da conta' : 'Conta';
           if (tipo === 'transferencia') return;
           const atual = campo('categoria').value;
-          campo('categoria').innerHTML = opcoesCategoria(tipo, atual);
+          campo('categoria').innerHTML = opcoesCategoria(tipo, atual, true);
           if (!store.categoriaDoTipo(atual, tipo)) categoriaTocada = false;
           sugerirCategoria();
         };

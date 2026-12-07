@@ -557,12 +557,38 @@
     },
 
     /* ---------- Categorias (com aprendizado) ---------- */
+    /** Categorias do tipo: as fixas + as criadas pela família (antes de "Outros"). */
+    categorias(tipo) {
+      const t = tipo === 'receita' ? 'receita' : 'despesa';
+      const base = CATEGORIAS[t];
+      const extras = ((D().config.categoriasExtras || {})[t] || [])
+        .filter((c) => c && c.id && c.nome)
+        .slice()
+        .sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'));
+      return [...base.slice(0, -1), ...extras, base[base.length - 1]];
+    },
     nomeCategoria(id) {
       if (!id) return 'Transferência';
-      const c = CATEGORIAS.despesa.find((x) => x.id === id) || CATEGORIAS.receita.find((x) => x.id === id);
+      const c = store.categorias('despesa').find((x) => x.id === id) || store.categorias('receita').find((x) => x.id === id);
       return c ? c.nome : 'Outros';
     },
-    categoriaDoTipo: (id, tipo) => (CATEGORIAS[tipo] || []).some((c) => c.id === id),
+    categoriaDoTipo: (id, tipo) => store.categorias(tipo).some((c) => c.id === id),
+    /** Cria (ou reaproveita, se o nome já existe) uma categoria da família. Devolve o id. */
+    criarCategoria(nome, tipo) {
+      const t = tipo === 'receita' ? 'receita' : 'despesa';
+      const limpo = String(nome || '').replace(/\s+/g, ' ').trim().slice(0, 40);
+      if (!limpo) return null;
+      const existente = store.categorias(t).find((c) => util.norm(c.nome) === util.norm(limpo));
+      if (existente) return existente.id;
+      const cfg = D().config;
+      cfg.categoriasExtras = cfg.categoriasExtras || {};
+      cfg.categoriasExtras[t] = cfg.categoriasExtras[t] || [];
+      const slug = util.norm(limpo).replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '').slice(0, 24) || 'cat';
+      const id = `u_${slug}_${Math.random().toString(36).slice(2, 6)}`;
+      cfg.categoriasExtras[t].push({ id, nome: limpo });
+      mudou();
+      return id;
+    },
     sugerirCategoria(descricao, tipo) {
       const t = tipo === 'receita' ? 'receita' : 'despesa';
       const aprendida = D().regras[util.chaveDescricao(descricao)];
