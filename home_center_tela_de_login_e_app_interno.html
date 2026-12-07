@@ -1819,7 +1819,7 @@
                 <path d="M9 8V6a3 3 0 0 1 6 0v2" />
               </svg>
               <span class="sidebar-label text-[13.5px]">Compras</span>
-              <span class="sidebar-badge">8</span>
+              <span class="sidebar-badge" style="display:none"></span>
             </button>
 
             <button type="button" class="hc-nav-item" data-module="saude" data-tooltip="Saúde & Pet">
@@ -1828,7 +1828,7 @@
                 <path d="M9.5 12h1.5l1-2 1 4 1-2h1" />
               </svg>
               <span class="sidebar-label text-[13.5px]">Saúde &amp; Pet</span>
-              <span class="sidebar-badge">2</span>
+              <span class="sidebar-badge" style="display:none"></span>
             </button>
 
             <button type="button" class="hc-nav-item" data-module="carros" data-tooltip="Carros">
@@ -3725,10 +3725,10 @@
               <div class="hc-panel hc-panel-interactive p-4 sm:p-5">
                 <div class="flex items-center justify-between text-xs text-white/55">
                   <span>Caixinhas &amp; Investimentos</span>
-                  <span class="text-emerald-400 font-semibold">+1,04% mês</span>
+                  <span class="text-white/40 font-semibold">Em breve</span>
                 </div>
-                <div class="hc-money text-2xl font-bold text-white mt-2">R$ 86.340,00</div>
-                <div class="text-[11px] text-white/45 mt-1.5">Meta Viagem 2027 · 74% concluída</div>
+                <div class="text-2xl font-bold text-white/50 mt-2">—</div>
+                <div class="text-[11px] text-white/45 mt-1.5">Módulo ainda em construção</div>
               </div>
 
               <button type="button" data-go-module="cofre" class="hc-panel hc-panel-interactive p-4 sm:p-5 text-left cursor-pointer">
@@ -3751,17 +3751,17 @@
                     <h3 class="text-sm font-semibold text-white">Módulos Conectados ao Livro-Razão</h3>
                     <p class="text-[11px] text-white/50">Clique em qualquer cartão para explorar a estrutura</p>
                   </div>
-                  <span class="text-[11px] text-white/45">9 módulos ativos</span>
+                  <span class="text-[11px] text-white/45">Financeiro e Cofre ativos · demais em construção</span>
                 </div>
                 <div class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2.5">
                   ${[
                     { id: 'financeiro', name: 'Financeiro', desc: 'Faturas & conciliação', tag: 'Núcleo' },
-                    { id: 'investimentos', name: 'Investimentos', desc: 'Caixinhas & IA', tag: 'Patrimônio' },
-                    { id: 'compras', name: 'Compras', desc: 'NFC-e & preços', tag: '8 itens' },
-                    { id: 'saude', name: 'Saúde & Pet', desc: 'Vacinas & exames', tag: '2 alertas' },
-                    { id: 'carros', name: 'Carros', desc: 'km/L & preventiva', tag: '45.300 km' },
-                    { id: 'automacao', name: 'Casa & IoT', desc: 'Tomadas & contas', tag: '184 kWh' },
-                    { id: 'planos', name: 'Planos', desc: 'Viagens & metas', tag: '2 projetos' },
+                    { id: 'investimentos', name: 'Investimentos', desc: 'Caixinhas & IA', tag: 'Em breve' },
+                    { id: 'compras', name: 'Compras', desc: 'NFC-e & preços', tag: 'Em breve' },
+                    { id: 'saude', name: 'Saúde & Pet', desc: 'Vacinas & exames', tag: 'Em breve' },
+                    { id: 'carros', name: 'Carros', desc: 'km/L & preventiva', tag: 'Em breve' },
+                    { id: 'automacao', name: 'Casa & IoT', desc: 'Tomadas & contas', tag: 'Em breve' },
+                    { id: 'planos', name: 'Planos', desc: 'Viagens & metas', tag: 'Em breve' },
                     { id: 'cofre', name: 'Cofre', desc: 'Apólices & garantias', tag: alertas.length ? `${alertas.length} alerta${alertas.length === 1 ? '' : 's'}` : `${qtdDocs} doc${qtdDocs === 1 ? '' : 's'}` },
                     { id: 'configuracoes', name: 'Design Studio', desc: 'Editar visual ao vivo', tag: 'Ao vivo' }
                   ].map((item) => `
@@ -3925,8 +3925,8 @@
               ${data.kpis.map((kpi) => `
                 <div class="hc-panel hc-panel-interactive p-5">
                   <div class="text-xs text-white/55">${kpi.label}</div>
-                  <div class="${kpi.money ? 'hc-money' : ''} text-2xl font-bold text-white mt-2">${kpi.val}</div>
-                  <div class="text-[11px] hc-accent-text mt-1.5 opacity-90">${kpi.note}</div>
+                  <div class="text-2xl font-bold text-white/50 mt-2">—</div>
+                  <div class="text-[11px] text-white/45 mt-1.5">Módulo em construção</div>
                 </div>
               `).join('')}
             </div>
