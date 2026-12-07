@@ -1394,6 +1394,16 @@
     /* Barra do topo do login (troca de fundo / rever abertura) fica escondida;
        o fundo continua configurável no Design Studio. */
     #top-header { display: none !important; }
+
+    /* Perfil do outro membro na tela de escolha: visível, mas sem entrada */
+    .profile-pick-btn.hc-perfil-bloqueado {
+      opacity: 0.5;
+      cursor: not-allowed;
+      transform: none !important;
+      border-color: rgba(255, 255, 255, 0.1) !important;
+      background: rgba(255, 255, 255, 0.02) !important;
+      filter: grayscale(0.4);
+    }
   </style>
 </head>
 <body class="min-h-dvh w-full flex flex-col justify-between relative selection:bg-hc-cyan/30 selection:text-white">
@@ -4473,6 +4483,7 @@
       // Seleção de perfis na tela pós-login entra direto no App Shell
       document.querySelectorAll('.profile-pick-btn[data-enter-profile]').forEach((btn) => {
         btn.addEventListener('click', () => {
+          if (btn.disabled) return;
           enterAppShell(btn.dataset.enterProfile, 'home');
         });
       });
@@ -4606,10 +4617,36 @@
         if (![slot, 'casal'].includes(designConfig.activeProfile)) designConfig.activeProfile = slot;
         sincronizarNomesPerfis();
         welcomeUserLabel.textContent = `Olá, ${c.membro.nome}! Família ${c.familia.nome}. Entre no seu espaço (o seu + o do casal) ou só na visão do casal.`;
+        // O outro membro aparece, mas trancado: o espaço pessoal dele é privado
+        const outro = c.membros.find((m) => m.user_id !== c.membro.user_id);
+        const outroSlot = slot === 'perfil1' ? 'perfil2' : 'perfil1';
+        const pendente = !outro && c.convite;
         const botoes = document.querySelectorAll('.profile-pick-btn[data-enter-profile]');
-        botoes.forEach((b) => b.classList.toggle('hidden', !(b.dataset.enterProfile === 'casal' || b.dataset.enterProfile === slot)));
+        let visiveis = 0;
+        botoes.forEach((b) => {
+          const perfil = b.dataset.enterProfile;
+          const meu = perfil === 'casal' || perfil === slot;
+          const trancado = perfil === outroSlot && (outro || pendente);
+          b.classList.toggle('hidden', !meu && !trancado);
+          b.classList.toggle('hc-perfil-bloqueado', Boolean(trancado));
+          b.disabled = Boolean(trancado);
+          const aviso = b.querySelector('[data-aviso-privado]');
+          if (aviso) aviso.remove();
+          if (trancado) {
+            const nome = b.querySelector('span[id^="welcome-p"]');
+            if (nome) nome.textContent = outro ? outro.nome : c.convite.nome;
+            b.title = outro ? `Espaço pessoal de ${outro.nome} — só ${outro.nome} vê` : 'Convite ainda não aceito';
+            b.insertAdjacentHTML('beforeend', `<span data-aviso-privado class="text-[10px] text-white/45 -mt-1">${outro ? '🔒 Privado' : 'Convite pendente'}</span>`);
+          } else {
+            b.removeAttribute('title');
+          }
+          if (meu || trancado) visiveis += 1;
+        });
         const grade = botoes[0] && botoes[0].parentElement;
-        if (grade) { grade.classList.remove('grid-cols-3'); grade.classList.add('grid-cols-2'); }
+        if (grade) {
+          grade.classList.remove('grid-cols-2', 'grid-cols-3');
+          grade.classList.add(visiveis === 3 ? 'grid-cols-3' : 'grid-cols-2');
+        }
       }
 
       async function sairDaNuvem() {
