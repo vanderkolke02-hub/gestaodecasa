@@ -502,14 +502,17 @@
         dono: ESCOPOS.includes(c.dono) ? c.dono : 'casal',
         saldoInicial: Math.round(Number(c.saldoInicial) || 0),
       };
-      // Vale: recarga automática todo mês (valor fixo ou por dia útil)
+      // Vale: recarga automática todo mês (valor fixo, por dia útil ou os dois somados)
+      // valor = por mês (fixo) ou por dia (diario/misto) · fixo = parte fixa do misto
       const r = c.recarga;
-      if (limpo.tipo === 'beneficio' && r && ['fixo', 'diario'].includes(r.modo) && Number(r.valor) > 0) {
+      const fixoMisto = r && r.modo === 'misto' ? Math.max(0, Math.round(Number(r.fixo) || 0)) : 0;
+      if (limpo.tipo === 'beneficio' && r && ['fixo', 'diario', 'misto'].includes(r.modo) && (Number(r.valor) > 0 || fixoMisto > 0)) {
         limpo.recarga = {
           modo: r.modo,
-          valor: Math.round(Number(r.valor)),
+          valor: Math.max(0, Math.round(Number(r.valor) || 0)),
+          fixo: fixoMisto,
           dia: Math.min(28, Math.max(1, Math.round(Number(r.dia) || 1))),
-          sabado: r.modo === 'diario' && Boolean(r.sabado),
+          sabado: r.modo !== 'fixo' && Boolean(r.sabado),
           ultimoMes: /^\d{4}-\d{2}$/.test(r.ultimoMes || '') ? r.ultimoMes : null,
         };
       }
@@ -552,9 +555,10 @@
     valorRecarga(conta, mes) {
       const r = conta && conta.recarga;
       if (!r) return null;
-      if (r.modo === 'fixo') return { valor: r.valor, dias: null };
+      if (r.modo === 'fixo') return { valor: r.valor, dias: null, fixo: r.valor };
       const dias = util.diasUteis(mes, r.sabado, store.feriados(Number(mes.slice(0, 4))));
-      return { valor: r.valor * dias, dias };
+      const fixo = r.modo === 'misto' ? (r.fixo || 0) : 0;
+      return { valor: fixo + r.valor * dias, dias, fixo, porDia: r.valor };
     },
     /**
      * Lança a recarga dos vales do mês atual quando chega o dia do crédito.
@@ -571,7 +575,7 @@
       try {
         D().contas.forEach((c) => {
           const r = c.recarga;
-          if (c.tipo !== 'beneficio' || !r || r.valor <= 0) return;
+          if (c.tipo !== 'beneficio' || !r || (r.valor <= 0 && !(r.fixo > 0))) return;
           if (slotSessao && !podeVer(c.dono, slotSessao)) return;
           if ((r.ultimoMes && r.ultimoMes >= mes) || dia < r.dia) return;
           const calc = store.valorRecarga(c, mes);
@@ -579,7 +583,7 @@
           if (!D().transacoes.some((t) => t.id === id)) {
             store.salvarTransacao({
               id, tipo: 'receita', valor: calc.valor, data: `${mes}-${pad(r.dia)}`,
-              descricao: `Recarga ${c.nome}${calc.dias ? ` (${calc.dias} dias úteis)` : ''}`,
+              descricao: `Recarga ${c.nome}${calc.dias ? ` (${calc.fixo ? 'fixo + ' : ''}${calc.dias} dias úteis)` : ''}`,
               categoria: 'beneficios', contaId: c.id, escopo: c.dono, autor: c.dono,
               status: 'pendente', origem: 'recarga',
             });
