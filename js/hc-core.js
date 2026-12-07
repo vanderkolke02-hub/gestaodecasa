@@ -937,6 +937,9 @@
         total: num(n.total),
         itens: (Array.isArray(n.itens) ? n.itens : []).slice(0, 400).map((i) => ({
           nome: String(i.nome || '').trim().slice(0, 100) || 'Item',
+          // como veio na nota (abreviado) e o produto genérico, para a lista e as comparações
+          original: String(i.original || i.nome || '').trim().slice(0, 100),
+          produto: String(i.produto || '').trim().slice(0, 60),
           qtd: Number(i.qtd) > 0 ? Math.round(Number(i.qtd) * 1000) / 1000 : 1,
           unidade: String(i.unidade || 'UN').trim().slice(0, 6).toUpperCase(),
           valorUnit: num(i.valorUnit),
@@ -955,6 +958,26 @@
     removerNota(id) {
       D().notas = D().notas.filter((x) => x.id !== id);
       mudou();
+    },
+    /* Apelido da loja: vale para todas as notas do mesmo CNPJ (ou do mesmo nome, sem CNPJ) e para as próximas */
+    apelidoLoja(cnpj) {
+      const lojas = D().config.lojas || {};
+      return cnpj ? lojas[String(cnpj).replace(/\D/g, '')] || null : null;
+    },
+    renomearLoja(nota, nome) {
+      nome = String(nome || '').trim().slice(0, 100);
+      if (!nome) return 0;
+      const cnpj = String(nota.cnpj || '').replace(/\D/g, '');
+      if (cnpj) D().config.lojas = Object.assign({}, D().config.lojas || {}, { [cnpj]: nome });
+      let n = 0;
+      D().notas = D().notas.map((x) => {
+        const mesma = cnpj ? String(x.cnpj || '').replace(/\D/g, '') === cnpj : x.mercado === nota.mercado;
+        if (!mesma || x.mercado === nome) return x;
+        n += 1;
+        return Object.assign({}, x, { mercado: nome, atualizadoEm: new Date().toISOString() });
+      });
+      mudou();
+      return n;
     },
 
     /* ---------- Backup ---------- */

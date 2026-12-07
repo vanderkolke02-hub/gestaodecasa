@@ -4,6 +4,8 @@
 //    em itens da lista de compras, já separados por seção do mercado (Gemini).
 // 2) acao "nota": abre o link do QR Code da NFC-e (site da SEFAZ) e devolve o
 //    mercado, a data, o total e cada produto com quantidade e preço.
+// 3) acao "nomes": arruma os nomes abreviados da nota ("LEITE INTEG ITALAC 1L")
+//    em nome legível + produto genérico + seção do mercado (Gemini).
 // Nada é gravado aqui: o app mostra o resultado e a pessoa confirma.
 //
 // Segredos (Supabase → Edge Functions → Secrets) — os mesmos da "ler-pdf":
@@ -42,6 +44,15 @@ Regras:
 - itens: TODOS os produtos, na ordem. qtd pode ter decimais (ex.: 0.512 para kg). valores com ponto.
 - data: data de emissão.
 - Se algo não aparecer, use null.`;
+
+const PROMPT_NOMES = `Você recebe descrições de produtos como aparecem em NOTAS FISCAIS de supermercado brasileiras (abreviadas, em maiúsculas).
+Para CADA uma, na MESMA ORDEM, responda APENAS com JSON:
+{"itens":[{"nome":"Leite integral Italac 1 L","produto":"Leite integral","categoria":"frios"}]}
+Regras:
+- nome: por extenso e legível, em português com acentos, com a marca (inicial maiúscula) e o tamanho no fim ("500 g", "1 kg", "2 L", "350 ml"). Ex.: "BISC RECH TRAKINAS MOR 126G" → "Biscoito recheado Trakinas morango 126 g".
+- produto: o tipo genérico, sem marca nem tamanho, como alguém escreveria numa lista de compras. Ex.: "Biscoito recheado", "Leite integral", "Papel higiênico".
+- categoria: uma destas: ${SECOES.join(', ')}.
+- Exatamente um item por descrição recebida, mesma quantidade e mesma ordem. Se não entender, repita a descrição com inicial maiúscula.`;
 
 function resposta(corpo: unknown, status = 200) {
   return new Response(JSON.stringify(corpo), { status, headers: { ...CORS, 'Content-Type': 'application/json' } });
@@ -259,6 +270,20 @@ Deno.serve(async (req) => {
           categoria: SECOES.includes(i?.categoria) ? i.categoria : 'outros',
         }))
         .filter((i: { nome: string }) => i.nome);
+      return resposta({ itens });
+    }
+
+    if (corpo.acao === 'nomes') {
+      const nomes = (Array.isArray(corpo.nomes) ? corpo.nomes : []).map((x: unknown) => String(x || '').trim().slice(0, 120));
+      if (!nomes.length) return resposta({ itens: [] });
+      if (nomes.length > 300) return resposta({ erro: 'Produtos demais.' }, 413);
+      const lido = await perguntarGemini(PROMPT_NOMES, nomes.map((n: string, i: number) => `${i + 1}. ${n}`).join('\n'));
+      const itens = (Array.isArray(lido?.itens) ? lido.itens : []).map((i: any) => ({
+        nome: String(i?.nome || '').trim().slice(0, 100),
+        produto: String(i?.produto || '').trim().slice(0, 60),
+        categoria: SECOES.includes(i?.categoria) ? i.categoria : 'outros',
+      }));
+      if (itens.length !== nomes.length) return resposta({ erro: 'A IA não devolveu todos os produtos.' }, 502);
       return resposta({ itens });
     }
 

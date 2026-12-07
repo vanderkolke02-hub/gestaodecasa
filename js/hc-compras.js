@@ -156,6 +156,173 @@
   }
 
   /* ------------------------------------------------------------------------
+     NOMES DA NOTA: "LEITE INTEG ITALAC 1L" → "Leite integral Italac 1 L"
+     Sem IA usa o dicionário abaixo; com IA (função "compras", acao "nomes") fica melhor.
+     ------------------------------------------------------------------------ */
+  const ABREV = {
+    integ: 'integral', integr: 'integral', desn: 'desnatado', semidesn: 'semidesnatado', lact: 'lactose',
+    refrig: 'refrigerante', refri: 'refrigerante', bisc: 'biscoito', biscoit: 'biscoito', rech: 'recheado', bolach: 'bolacha',
+    choc: 'chocolate', chocol: 'chocolate', morang: 'morango', macarr: 'macarrão', macarrao: 'macarrão', espag: 'espaguete',
+    parafus: 'parafuso', feij: 'feijão', feijao: 'feijão', carioc: 'carioca', parb: 'parboilizado', parbo: 'parboilizado',
+    acuc: 'açúcar', acucar: 'açúcar', refin: 'refinado', crist: 'cristal', cafe: 'café', trad: 'tradicional', oleo: 'óleo',
+    det: 'detergente', deterg: 'detergente', amac: 'amaciante', desinf: 'desinfetante', sab: 'sabão', sabao: 'sabão',
+    sabon: 'sabonete', pap: 'papel', hig: 'higiênico', higien: 'higiênico', toalh: 'toalha', cr: 'creme', dent: 'dental',
+    desod: 'desodorante', shamp: 'shampoo', cond: 'condicionador', qjo: 'queijo', qj: 'queijo', queij: 'queijo',
+    mus: 'muçarela', muss: 'muçarela', mussarela: 'muçarela', mucarela: 'muçarela', pres: 'presunto', presunt: 'presunto',
+    fgo: 'frango', frgo: 'frango', frang: 'frango', bov: 'bovina', sui: 'suína', ling: 'linguiça', linguica: 'linguiça',
+    iog: 'iogurte', marg: 'margarina', mant: 'manteiga', req: 'requeijão', requeij: 'requeijão', requeijao: 'requeijão',
+    cerv: 'cerveja', agua: 'água', min: 'mineral', tp: 'tipo', far: 'farinha', trig: 'trigo', mand: 'mandioca',
+    mol: 'molho', tom: 'tomate', tomat: 'tomate', ext: 'extrato', achoc: 'achocolatado', bat: 'batata', ceb: 'cebola',
+    pao: 'pão', limao: 'limão', mamao: 'mamão', file: 'filé', acem: 'acém', cha: 'chá', po: 'pó', sach: 'sachê', sache: 'sachê',
+    racao: 'ração', salg: 'salgadinho', temp: 'tempero', maion: 'maionese', torr: 'torrada', marac: 'maracujá',
+    maracuja: 'maracujá', abac: 'abacaxi', melanc: 'melancia', laranj: 'laranja', pct: 'pacote', lav: 'lava',
+    roup: 'roupa', louc: 'louça', liq: 'líquido', liquido: 'líquido', conc: 'concentrado', nat: 'natural', fat: 'fatiado',
+    fatiad: 'fatiado', congel: 'congelado', resf: 'resfriado', temperad: 'temperado', ovos: 'ovos', ovo: 'ovo',
+    'c/': 'com', 's/': 'sem', fatiado: 'fatiado', prata: 'prata', neutro: 'neutro', dupla: 'dupla', fl: 'folha',
+    folha: 'folha', osso: 'osso', light: 'light', diet: 'diet', morango: 'morango', uva: 'uva', laranja: 'laranja',
+    moida: 'moída', moido: 'moído', ralado: 'ralado', inteiro: 'inteiro', carioca: 'carioca', preto: 'preto', branco: 'branco',
+    soja: 'soja', original: 'original', extra: 'extra', forte: 'forte', mor: 'morango', baun: 'baunilha', coco: 'coco', 'zero': 'zero', 'gas': 'gás', 'pó': 'pó', vd: 'vidro', pet: 'pet', lata: 'lata', lt: 'lata',
+  };
+  const PALAVRAS_COMUNS = /^(de|da|do|das|dos|com|sem|e|em|para|a|o)$/;
+  const UNID_TAM = { kg: 'kg', g: 'g', gr: 'g', grs: 'g', ml: 'ml', l: 'L', lt: 'L', lts: 'L', un: 'un', und: 'un' };
+
+  /** Arruma o nome sem IA: abreviações por extenso, tamanhos legíveis, marca com inicial maiúscula. */
+  function normalizarLocal(original) {
+    const bruto = String(original || '').replace(/\s+/g, ' ').trim();
+    const partes = bruto.replace(/([a-z])\.(?=[a-z])/gi, '$1 ').replace(/(^|\s)([sc])\/\s*(?=\w)/gi, '$1$2/ ').replace(/(\d)\s*(kg|grs?|g|ml|lts?|l|und?)\b\.?/gi, '$1$2').split(' ');
+    const saida = [];
+    const generico = [];
+    let fimGenerico = false;
+    partes.forEach((p, idx) => {
+      const limpo = p.replace(/[.,;:]+$/, '');
+      const chave = util.norm(limpo);
+      if (!chave) return;
+      const tam = /^(\d+(?:[.,]\d+)?)(kg|grs?|g|ml|lts?|l|und?)$/i.exec(limpo);
+      if (tam) { saida.push(`${tam[1].replace('.', ',')} ${UNID_TAM[tam[2].toLowerCase()] || tam[2].toLowerCase()}`); fimGenerico = true; return; }
+      if (/^\d/.test(limpo)) { saida.push(limpo.toLowerCase()); fimGenerico = true; return; }
+      if (/^(un|und|unid|kg|cx|pc|pct)$/i.test(limpo) && idx === partes.length - 1) return;
+      const extenso = ABREV[chave] || ABREV[limpo.toLowerCase()];
+      if (extenso !== undefined) {
+        if (extenso) { saida.push(extenso); if (!fimGenerico) generico.push(extenso); }
+        return;
+      }
+      if (PALAVRAS_COMUNS.test(chave)) { saida.push(chave); if (!fimGenerico) generico.push(chave); return; }
+      // Palavra que é produto conhecido (das seções do mercado) fica minúscula; o resto (marca) com inicial maiúscula
+      const conhecida = chave.length > 2 && SECOES.some((x) => x.re && x.re.test(chave));
+      if (conhecida) { saida.push(limpo.toLowerCase()); if (!fimGenerico) generico.push(limpo.toLowerCase()); return; }
+      fimGenerico = fimGenerico || generico.length > 0;
+      saida.push(limpo.length <= 3 && !/[aeiou]/i.test(limpo) ? limpo.toUpperCase() : limpo.charAt(0).toUpperCase() + limpo.slice(1).toLowerCase());
+      if (!generico.length) generico.push(limpo.toLowerCase());
+    });
+    const maiuscula = (t) => t.charAt(0).toUpperCase() + t.slice(1);
+    const nome = maiuscula(saida.join(' ').trim()) || bruto;
+    let produto = generico.filter((w, i, a) => !(PALAVRAS_COMUNS.test(w) && i === a.length - 1)).slice(0, 3).join(' ');
+    produto = maiuscula(produto || nome.split(' ').slice(0, 2).join(' '));
+    const catProduto = categoriaDe(produto);
+    return { nome, produto, categoria: catProduto !== 'outros' ? catProduto : categoriaDe(nome) };
+  }
+
+  async function nomesComIA(originais) {
+    const { data, error } = await HC.nuvem.cliente.functions.invoke('compras', { body: { acao: 'nomes', nomes: originais } });
+    if (error || !data || data.erro || !Array.isArray(data.itens) || data.itens.length !== originais.length) throw new Error('sem IA');
+    return data.itens;
+  }
+
+  /** Devolve os itens com nome arrumado, produto genérico e seção; o nome da nota fica em "original". */
+  async function arrumarNomes(itens) {
+    const originais = itens.map((i) => i.original || i.nome);
+    let ia = null;
+    if (iaDisponivel() && originais.length) {
+      try { ia = await nomesComIA(originais); } catch (e) { ia = null; } // função antiga ou IA fora: usa o dicionário
+    }
+    return itens.map((i, k) => {
+      const local = normalizarLocal(originais[k]);
+      const r = ia && ia[k] && ia[k].nome ? ia[k] : local;
+      return Object.assign({}, i, {
+        original: originais[k], nome: String(r.nome).trim() || local.nome,
+        produto: String(r.produto || local.produto).trim(), categoria: SECOES.some((x) => x.id === r.categoria) ? r.categoria : local.categoria,
+      });
+    });
+  }
+
+  /** "BOM VIZINHO DISTRIBUIDORA DE ALIM. LTDA" → "Bom Vizinho Distribuidora de Alim." */
+  function nomeLoja(bruto) {
+    const t = String(bruto || '').replace(/\s+/g, ' ').trim()
+      .replace(/[\s,.-]+(ltda|me|epp|eireli|s\/?a|s\.a\.?)\.?$/i, '').trim();
+    if (!t || t !== t.toUpperCase()) return t || 'Compra';
+    return t.toLowerCase().split(' ').map((w, i) => (i && PALAVRAS_COMUNS.test(w) ? w : w.charAt(0).toUpperCase() + w.slice(1))).join(' ');
+  }
+
+  /* ------------------------------------------------------------------------
+     COMPARATIVO: o mesmo produto em lojas diferentes (último preço de cada loja)
+     ------------------------------------------------------------------------ */
+  const chaveLoja = (n) => (n.cnpj ? String(n.cnpj).replace(/\D/g, '') : util.norm(n.mercado));
+  const chaveProduto = (i) => util.norm(i.nome);
+
+  function precosPorLoja(filtro) {
+    const grupos = new Map();
+    store.notas(ctx.perfil).forEach((n) => n.itens.forEach((i) => {
+      if (filtro && !filtro(i)) return;
+      const k = chaveProduto(i);
+      if (!grupos.has(k)) grupos.set(k, { nome: i.nome, produto: i.produto, lojas: new Map() });
+      const g = grupos.get(k);
+      const kl = chaveLoja(n);
+      const atual = g.lojas.get(kl);
+      if (!atual || n.data > atual.data) g.lojas.set(kl, { mercado: n.mercado, data: n.data, valor: i.valorUnit || i.valorTotal, unidade: i.unidade });
+    }));
+    return [...grupos.values()].map((g) => Object.assign(g, { lojas: [...g.lojas.values()].sort((a, b) => a.valor - b.valor) }));
+  }
+
+  function comparativo() {
+    return precosPorLoja().filter((g) => g.lojas.length >= 2)
+      .map((g) => Object.assign(g, { economia: g.lojas[g.lojas.length - 1].valor - g.lojas[0].valor }))
+      .sort((a, b) => b.economia - a.economia);
+  }
+
+  /** Menor último preço entre as lojas, para o item da lista (só se houver mais de uma loja). */
+  function menorPreco(nome) {
+    const grupos = precosPorLoja((i) => casaCom(nome, i.nome) || (i.produto && util.norm(i.produto) === util.norm(nome)));
+    const lojas = new Map();
+    grupos.forEach((g) => g.lojas.forEach((l) => { const k = util.norm(l.mercado); if (!lojas.has(k) || l.valor < lojas.get(k).valor) lojas.set(k, l); }));
+    const todas = [...lojas.values()].sort((a, b) => a.valor - b.valor);
+    return todas.length >= 2 ? todas[0] : null;
+  }
+
+  function htmlComparativo() {
+    const lista = comparativo();
+    const lojas = new Set(store.notas(ctx.perfil).map(chaveLoja));
+    if (lojas.size < 2) return '';
+    if (!lista.length) {
+      return `<section class="hc-panel p-4 text-xs text-white/55">Comparar lojas: ainda não há o mesmo produto em notas de lojas diferentes.</section>`;
+    }
+    // Placar: em quantos produtos cada loja foi a mais barata
+    const placar = new Map();
+    lista.forEach((g) => placar.set(g.lojas[0].mercado, (placar.get(g.lojas[0].mercado) || 0) + 1));
+    const unidade = (l) => (l.unidade && l.unidade !== 'UN' ? `<span class="text-white/45">/${esc(l.unidade.toLowerCase())}</span>` : '');
+    return `
+      <section class="hc-panel p-4 sm:p-5">
+        <div class="px-1">
+          <h3 class="text-sm font-semibold text-white">Comparar lojas</h3>
+          <p class="text-[11px] text-white/50">${plural(lista.length, 'produto comprado', 'produtos comprados')} em mais de uma loja (último preço de cada). Mais barata em mais itens: ${[...placar.entries()].sort((a, b) => b[1] - a[1]).map(([m, n]) => `<b class="text-white/80">${esc(m)}</b> (${n})`).join(' · ')}</p>
+        </div>
+        <div class="mt-2 divide-y divide-white/[0.05]">
+          ${lista.slice(0, 40).map((g) => `
+            <div class="px-1 py-2">
+              <div class="text-[13px] text-white truncate">${esc(g.nome)}</div>
+              <div class="mt-1 space-y-0.5">
+                ${g.lojas.map((l, k) => `
+                  <div class="flex items-center gap-2 text-[12px]">
+                    <span class="min-w-0 flex-1 truncate ${k ? 'text-white/55' : 'text-emerald-300'}">${k ? '' : '✓ '}${esc(l.mercado)} <span class="text-white/35">· ${util.fmtData(l.data)}</span></span>
+                    <span class="hc-money shrink-0 ${k ? 'text-white/70' : 'text-emerald-300'}">${brl(l.valor)}${unidade(l)}</span>
+                    <span class="w-14 text-right shrink-0 text-[11px] ${k ? 'text-rose-300/80' : 'text-white/30'}">${k ? `+${Math.round(((l.valor - g.lojas[0].valor) / Math.max(1, g.lojas[0].valor)) * 100)}%` : 'menor'}</span>
+                  </div>`).join('')}
+              </div>
+            </div>`).join('')}
+        </div>
+      </section>`;
+  }
+
+  /* ------------------------------------------------------------------------
      TELA
      ------------------------------------------------------------------------ */
   function render(entrada) {
@@ -202,13 +369,14 @@
 
     const linha = (it) => {
       const preco = !it.comprado ? ultimoPreco(it.nome) : null;
+      const menor = preco ? menorPreco(it.nome) : null;
       return `
         <div class="hc-row px-2 py-1.5">
           <label class="flex items-center gap-3 min-w-0 flex-1 cursor-pointer py-1">
             <input type="checkbox" class="hc-check" data-item="${esc(it.id)}"${it.comprado ? ' checked' : ''} aria-label="${it.comprado ? 'Voltar para a lista' : 'Marcar como comprado'}: ${esc(it.nome)}">
             <span class="min-w-0">
               <span class="block text-[13.5px] ${it.comprado ? 'text-white/40 line-through' : 'text-white'} truncate">${esc(it.nome)}${it.qtd ? ` <span class="text-white/50 text-[12px]">· ${esc(it.qtd)}</span>` : ''}</span>
-              ${preco ? `<span class="block text-[11px] text-white/45 truncate">Último: <span class="hc-money">${brl(preco.valor)}</span>${preco.unidade && preco.unidade !== 'UN' ? `/${esc(preco.unidade.toLowerCase())}` : ''} · ${esc(preco.mercado)} · ${util.fmtData(preco.data)}</span>` : ''}
+              ${preco ? `<span class="block text-[11px] text-white/45 truncate">Último: <span class="hc-money">${brl(preco.valor)}</span>${preco.unidade && preco.unidade !== 'UN' ? `/${esc(preco.unidade.toLowerCase())}` : ''} · ${esc(preco.mercado)} · ${util.fmtData(preco.data)}${menor && util.norm(menor.mercado) !== util.norm(preco.mercado) && menor.valor < preco.valor ? ` · <span class="text-emerald-300">menor: ${brl(menor.valor)} em ${esc(menor.mercado)}</span>` : ''}</span>` : ''}
             </span>
           </label>
           <button type="button" class="hc-icon-btn" data-acao="remover-item" data-id="${esc(it.id)}" aria-label="Tirar ${esc(it.nome)} da lista">${ui.icone('x', 'w-3.5 h-3.5')}</button>
@@ -278,6 +446,7 @@
         </form>
       </div>
       <div id="compras-precos"></div>
+      ${htmlComparativo()}
       <section class="hc-panel p-3 sm:p-4">
         <div class="divide-y divide-white/[0.05]">
           ${notas.map((n) => {
@@ -476,6 +645,7 @@
         if (!msg && ((error.context && error.context.status === 404) || /not found|404/i.test(String(error.message)))) msg = 'A função "compras" ainda não foi instalada no Supabase.';
       }
       if (msg || error) throw new Error(msg || 'Não consegui ler a nota agora. Tente de novo.');
+      data.itens = await arrumarNomes(data.itens || []);
       conferirNota(data);
     } catch (err) {
       ctx.toast(err.message);
@@ -495,17 +665,54 @@
       .sort((a, b) => Math.abs(util.diffDias(a.dataCompra || a.data, data)) - Math.abs(util.diffDias(b.dataCompra || b.data, data)))[0] || null;
   }
 
+  function htmlItemNota(i) {
+    const mudou = i.original && util.norm(i.original) !== util.norm(i.nome);
+    return `
+      <div class="flex items-center gap-3 px-3 py-1.5 text-[12.5px]">
+        <span class="min-w-0 flex-1">
+          <span class="block text-white/90 truncate">${esc(i.nome)}</span>
+          ${mudou ? `<span class="block text-[10.5px] text-white/35 truncate">na nota: ${esc(i.original)}</span>` : ''}
+        </span>
+        <span class="text-white/45 shrink-0">${String(i.qtd).replace('.', ',')} ${esc(i.unidade.toLowerCase())} × ${brl(i.valorUnit)}</span>
+        <span class="text-white shrink-0 w-20 text-right hc-money">${brl(i.valorTotal)}</span>
+      </div>`;
+  }
+
+  /** Produtos da nota entram na lista como comprados (um por produto genérico, sem repetir o que já está lá). */
+  function guardarNaLista(itens, jaRiscados) {
+    const lista = store.lista(ctx.perfil);
+    const vistos = new Set(jaRiscados.map((x) => util.norm(x.nome)));
+    let novos = 0;
+    itens.forEach((i) => {
+      const nome = i.produto || i.nome;
+      const k = util.norm(nome);
+      if (!k || vistos.has(k)) return;
+      vistos.add(k);
+      const qtd = i.unidade && i.unidade !== 'UN' ? `${String(i.qtd).replace('.', ',')} ${i.unidade.toLowerCase()}` : (i.qtd > 1 ? String(i.qtd) : '');
+      const existente = lista.find((x) => util.norm(x.nome) === k);
+      if (existente) {
+        if (!existente.comprado) store.salvarItemLista(Object.assign({}, existente, { comprado: true }));
+        return;
+      }
+      store.salvarItemLista({ nome, qtd, categoria: i.categoria || categoriaDe(nome), comprado: true, escopo: 'casal' });
+      novos += 1;
+    });
+    return novos;
+  }
+
   function conferirNota(lido) {
     const itens = lido.itens.map((i) => ({
-      nome: i.nome, qtd: i.qtd, unidade: i.unidade || 'UN',
+      nome: i.nome, original: i.original || i.nome, produto: i.produto || '', categoria: i.categoria || categoriaDe(i.produto || i.nome),
+      qtd: i.qtd, unidade: i.unidade || 'UN',
       valorUnit: centavos(i.valorUnit), valorTotal: centavos(i.valorTotal != null ? i.valorTotal : (i.valorUnit || 0) * (i.qtd || 1)),
     }));
     const somaItens = itens.reduce((s, i) => s + i.valorTotal, 0);
     const total = centavos(lido.total) || somaItens;
     const data = util.validaISO(lido.data) ? lido.data : util.hoje();
-    const mercado = lido.mercado || 'Compra';
+    const mercadoBruto = lido.mercado || 'Compra';
+    const mercado = store.apelidoLoja(lido.cnpj) || nomeLoja(mercadoBruto);
     const pendentes = store.lista(ctx.perfil).filter((x) => !x.comprado);
-    const riscar = pendentes.filter((x) => itens.some((i) => casaCom(x.nome, i.nome)));
+    const riscar = pendentes.filter((x) => itens.some((i) => casaCom(x.nome, i.nome) || (i.produto && casaCom(x.nome, i.produto))));
     const parecido = lancamentoParecido(total, data);
     const contas = store.contasLancaveis(ctx.perfil);
     const escopoInicial = ctx.perfil === 'casal' ? 'casal' : 'casal';
@@ -514,8 +721,9 @@
     const corpo = `
       <form class="space-y-4" novalidate>
         <div class="flex flex-wrap items-end justify-between gap-2">
-          <div class="min-w-0">
-            <div class="text-sm font-semibold text-white truncate">${esc(mercado)}</div>
+          <div class="min-w-0 flex-1">
+            <label class="block"><span class="sr-only">Nome da loja</span>
+              <input class="hc-field !py-1.5 !text-sm font-semibold" name="mercado" maxlength="100" value="${esc(mercado)}" aria-label="Nome da loja (pode mudar)"></label>
             <div class="text-[11px] text-white/50">${util.fmtData(data)}${lido.cnpj ? ` · CNPJ ${esc(lido.cnpj)}` : ''} · ${plural(itens.length, 'produto', 'produtos')}${lido.leitura === 'ia' ? ' · lida por IA, confira' : ''}</div>
           </div>
           <div class="text-right">
@@ -524,13 +732,12 @@
           </div>
         </div>
         <div class="max-h-64 overflow-y-auto rounded-xl border border-white/[0.08] divide-y divide-white/[0.05]">
-          ${itens.map((i) => `
-            <div class="flex items-center gap-3 px-3 py-1.5 text-[12.5px]">
-              <span class="min-w-0 flex-1 text-white/90 truncate">${esc(i.nome)}</span>
-              <span class="text-white/45 shrink-0">${String(i.qtd).replace('.', ',')} ${esc(i.unidade.toLowerCase())} × ${brl(i.valorUnit)}</span>
-              <span class="text-white shrink-0 w-20 text-right hc-money">${brl(i.valorTotal)}</span>
-            </div>`).join('')}
+          ${itens.map(htmlItemNota).join('')}
         </div>
+        <label class="flex items-start gap-2 text-[13px] text-white/85 cursor-pointer">
+          <input type="checkbox" class="hc-check mt-0.5" name="paraLista" checked>
+          <span>Guardar os produtos na lista de compras <span class="text-white/45">(já marcados como comprados; é só desmarcar quando precisar de novo)</span></span>
+        </label>
         ${riscar.length ? `<p class="text-xs text-emerald-200">✓ Vai riscar da lista: ${riscar.map((x) => esc(x.nome)).join(', ')}</p>` : ''}
         <fieldset class="space-y-2">
           <legend class="hc-label">No Financeiro</legend>
@@ -577,6 +784,9 @@
         form.addEventListener('submit', (e) => {
           e.preventDefault();
           const fin = (form.querySelector('input[name="fin"]:checked') || {}).value || 'nao';
+          const nomeMercado = String(form.elements.namedItem('mercado').value || '').trim() || mercado;
+          const paraLista = form.elements.namedItem('paraLista').checked;
+          let naLista = 0;
           let transacaoId = null;
           let escopoNota = 'casal';
           store.emLote(() => {
@@ -586,22 +796,25 @@
             } else if (fin === 'lancar') {
               const escopo = form.elements.namedItem('escopo').value;
               const tx = store.salvarTransacao({
-                tipo: 'despesa', valor: total, data, descricao: mercado, categoria: 'mercado',
+                tipo: 'despesa', valor: total, data, descricao: nomeMercado, categoria: 'mercado',
                 contaId: form.elements.namedItem('contaId').value, escopo, autor: ctx.perfil,
                 status: 'pendente', origem: 'nfce', obs: lido.chave ? `NFC-e ${lido.chave}` : '',
               });
               transacaoId = tx.id;
               escopoNota = escopo;
             }
-            store.salvarNota({
-              chave: lido.chave, url: lido.url, mercado, cnpj: lido.cnpj, data, total, itens, transacaoId, escopo: escopoNota,
+            const nota = store.salvarNota({
+              chave: lido.chave, url: lido.url, mercado: nomeMercado, cnpj: lido.cnpj, data, total, itens, transacaoId, escopo: escopoNota,
             });
+            // Nome da loja diferente do que veio na nota: vira o apelido (vale para as próximas notas dela)
+            if (lido.cnpj && (nomeMercado !== nomeLoja(mercadoBruto) || store.apelidoLoja(lido.cnpj))) store.renomearLoja(nota, nomeMercado);
             riscar.forEach((x) => store.salvarItemLista(Object.assign({}, x, { comprado: true })));
+            if (paraLista) naLista = guardarNaLista(itens, riscar);
           });
           fechar();
           estado.aba = 'notas';
           render(false);
-          ctx.toast(`Nota guardada${riscar.length ? ` · ${plural(riscar.length, 'item riscado', 'itens riscados')} da lista` : ''}${fin === 'lancar' ? ' · gasto lançado' : fin === 'ligar' ? ' · ligada ao lançamento' : ''}.`);
+          ctx.toast(`Nota guardada${riscar.length ? ` · ${plural(riscar.length, 'item riscado', 'itens riscados')} da lista` : ''}${naLista ? ` · ${plural(naLista, 'produto novo', 'produtos novos')} na lista` : ''}${fin === 'lancar' ? ' · gasto lançado' : fin === 'ligar' ? ' · ligada ao lançamento' : ''}.`);
         });
       },
     });
@@ -613,17 +826,21 @@
     const tx = n.transacaoId ? store.transacao(n.transacaoId) : null;
     const corpo = `
       <div class="space-y-4">
+        <form class="flex gap-2" data-renomear autocomplete="off">
+          <label class="flex-1"><span class="hc-label">Nome da loja</span>
+            <input class="hc-field !py-1.5" name="mercado" maxlength="100" value="${esc(n.mercado)}"></label>
+          <button type="submit" class="hc-btn hc-btn-sm self-end !py-2">Renomear</button>
+        </form>
         <div class="flex items-end justify-between gap-2">
           <div class="text-[11px] text-white/50">${util.fmtData(n.data)}${n.cnpj ? ` · CNPJ ${esc(n.cnpj)}` : ''} · ${plural(n.itens.length, 'produto', 'produtos')}</div>
           <div class="text-xl font-bold text-white hc-money">${brl(n.total)}</div>
         </div>
         <div class="max-h-80 overflow-y-auto rounded-xl border border-white/[0.08] divide-y divide-white/[0.05]">
-          ${n.itens.map((i) => `
-            <div class="flex items-center gap-3 px-3 py-1.5 text-[12.5px]">
-              <span class="min-w-0 flex-1 text-white/90 truncate">${esc(i.nome)}</span>
-              <span class="text-white/45 shrink-0">${String(i.qtd).replace('.', ',')} ${esc(i.unidade.toLowerCase())} × ${brl(i.valorUnit)}</span>
-              <span class="text-white shrink-0 w-20 text-right hc-money">${brl(i.valorTotal)}</span>
-            </div>`).join('')}
+          ${n.itens.map(htmlItemNota).join('')}
+        </div>
+        <div class="flex flex-wrap gap-2">
+          <button type="button" class="hc-btn hc-btn-sm" data-arrumar>${ui.icone('brilho', 'w-3.5 h-3.5')} Arrumar nomes</button>
+          <button type="button" class="hc-btn hc-btn-sm" data-para-lista>${ui.icone('carrinho', 'w-3.5 h-3.5')} Pôr na lista de compras</button>
         </div>
         <p class="text-xs text-white/55">${tx ? `No Financeiro: <b class="text-white/80">${esc(tx.descricao)}</b> · ${brl(tx.valor)} · ${util.fmtData(tx.data)}` : 'Não está ligada a nenhum lançamento do Financeiro.'}</p>
         <div class="flex flex-wrap justify-between gap-2">
@@ -640,6 +857,30 @@
       largura: 'max-w-2xl',
       aoMontar: (painel, fechar) => {
         painel.querySelector('[data-fechar]').addEventListener('click', fechar);
+        painel.querySelector('[data-renomear]').addEventListener('submit', (e) => {
+          e.preventDefault();
+          const nome = String(e.target.elements.mercado.value || '').trim();
+          if (!nome || nome === n.mercado) return;
+          const qtd = store.renomearLoja(n, nome);
+          fechar();
+          render(false);
+          ctx.toast(`Loja renomeada${qtd > 1 ? ` em ${qtd} notas` : ''}${n.cnpj ? '; as próximas notas dela já vêm com esse nome' : ''}.`);
+        });
+        painel.querySelector('[data-arrumar]').addEventListener('click', async (e) => {
+          const botao = e.currentTarget;
+          botao.disabled = true;
+          botao.textContent = 'Arrumando…';
+          const itens = await arrumarNomes(n.itens.map((i) => Object.assign({}, i, { nome: i.original || i.nome })));
+          store.salvarNota(Object.assign({}, n, { itens }));
+          fechar();
+          abrirNota(n.id);
+          ctx.toast('Nomes arrumados (o nome da nota fica guardado embaixo).');
+        });
+        painel.querySelector('[data-para-lista]').addEventListener('click', () => {
+          let novos = 0;
+          store.emLote(() => { novos = guardarNaLista(n.itens, []); });
+          ctx.toast(novos ? `${plural(novos, 'produto entrou', 'produtos entraram')} na lista (como comprados).` : 'Esses produtos já estavam na lista.');
+        });
         painel.querySelector('[data-excluir]').addEventListener('click', async () => {
           const ok = await ui.confirmar({
             titulo: 'Excluir nota?',
@@ -734,6 +975,8 @@
     pendentes: (perfil) => store.lista(perfil).filter((x) => !x.comprado).length,
     // para testes
     _entenderLocal: entenderLocal,
+    _normalizarLocal: normalizarLocal,
+    _nomeLoja: nomeLoja,
     _conferirNota: (contexto, lido) => { ctx = contexto; conferirNota(lido); },
   };
 })();
