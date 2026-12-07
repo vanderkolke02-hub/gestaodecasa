@@ -1638,7 +1638,7 @@
     const destinoTravado = oculta(t.contaDestinoId);
     const opContas = (sel) => (oculta(sel) ? opcao(sel, nomeContaPrivada(t, sel === t.contaDestinoId && sel !== t.contaId), sel) : '')
       + contas.map((c) => opcao(c.id, `${c.nome} · ${nomePerfil(c.dono)}`, sel)).join('');
-    const origemTexto = { manual: 'lançamento manual', rapido: 'lançamento rápido', importacao: 'importação de extrato' }[t.origem] || 'manual';
+    const origemTexto = { manual: 'lançamento manual', rapido: 'lançamento rápido', importacao: 'importação de extrato', nfce: 'nota fiscal (QR Code)' }[t.origem] || 'manual';
 
     const corpo = `
       <form class="space-y-4" novalidate>

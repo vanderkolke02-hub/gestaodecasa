@@ -31,7 +31,12 @@
   nuvem.cliente = sb;
 
   // Tabela → campo do registro que diz quem vê (contas usam "dono")
-  const TABELAS = { contas: 'dono', entidades: 'escopo', transacoes: 'escopo', documentos: 'escopo' };
+  const TABELAS = { contas: 'dono', entidades: 'escopo', transacoes: 'escopo', documentos: 'escopo', lista: 'escopo', notas: 'escopo' };
+  // Tabelas que chegaram depois (Compras): se o SQL ainda não foi rodado, o app segue sem elas
+  const OPCIONAIS = new Set(['lista', 'notas']);
+  const ausentes = new Set();
+  const tabelasAtivas = () => Object.entries(TABELAS).filter(([t]) => !ausentes.has(t));
+  nuvem.tabelaDisponivel = (t) => Boolean(contexto) && !ausentes.has(t);
   const BUCKET = 'cofre';
 
   let contexto = null;   // { user, membro, familia, membros, convite }
@@ -220,6 +225,10 @@
     const PAGINA = 1000;
     for (let de = 0; ; de += PAGINA) {
       const { data, error } = await sb.from(tabela).select('id, dados').eq('familia_id', familiaId).range(de, de + PAGINA - 1);
+      if (error && OPCIONAIS.has(tabela) && (error.code === 'PGRST205' || error.code === '42P01' || /could not find the table|does not exist/i.test(error.message || ''))) {
+        ausentes.add(tabela);
+        return [];
+      }
       if (error) throw new Error(traduzir(error));
       linhas.push(...(data || []));
       if (!data || data.length < PAGINA) break;
@@ -231,6 +240,7 @@
 
   async function carregarTudo(user, membro) {
     const fid = membro.familia_id;
+    ausentes.clear();
     const [fam, pessoas, ...tabelas] = await Promise.all([
       sb.from('familias').select('id, nome, config, regras').eq('id', fid).single(),
       lerMembros(fid),
@@ -270,7 +280,7 @@
     const d = store.dados;
     let ignorados = 0;
     try {
-      for (const [tabela, campo] of Object.entries(TABELAS)) {
+      for (const [tabela, campo] of tabelasAtivas()) {
         const atuais = new Map(d[tabela].map((x) => [x.id, x]));
         const enviar = [];
         atuais.forEach((item, id) => {
@@ -342,7 +352,7 @@
     if (canal) sb.removeChannel(canal);
     const fid = contexto.familia.id;
     canal = sb.channel(`familia-${fid}`);
-    Object.keys(TABELAS).forEach((tabela) => {
+    tabelasAtivas().forEach(([tabela]) => {
       canal.on('postgres_changes', { event: '*', schema: 'public', table: tabela, filter: `familia_id=eq.${fid}` },
         (p) => aplicarLinha(tabela, p.eventType, p.new, p.old));
     });

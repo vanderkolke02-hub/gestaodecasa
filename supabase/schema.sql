@@ -53,7 +53,7 @@ create table if not exists public.convites (
 do $$
 declare t text;
 begin
-  foreach t in array array['contas', 'entidades', 'transacoes', 'documentos'] loop
+  foreach t in array array['contas', 'entidades', 'transacoes', 'documentos', 'lista', 'notas'] loop
     execute format($f$
       create table if not exists public.%I (
         id             text primary key,
@@ -117,7 +117,7 @@ create policy convites_ver on public.convites for select to authenticated
 do $$
 declare t text;
 begin
-  foreach t in array array['contas', 'entidades', 'transacoes', 'documentos'] loop
+  foreach t in array array['contas', 'entidades', 'transacoes', 'documentos', 'lista', 'notas'] loop
     execute format('alter table public.%I enable row level security', t);
     execute format('drop policy if exists %I on public.%I', t || '_ver', t);
     execute format('create policy %I on public.%I for select to authenticated using (public.pode_ver(escopo, familia_id))', t || '_ver', t);
@@ -220,7 +220,8 @@ revoke execute on function public.criar_familia(text, text), public.convidar_mem
 grant usage on schema public to authenticated;
 grant select, update on public.familias to authenticated;
 grant select on public.membros, public.convites to authenticated;
-grant select, insert, update, delete on public.contas, public.entidades, public.transacoes, public.documentos to authenticated;
+grant select, insert, update, delete on public.contas, public.entidades, public.transacoes, public.documentos,
+  public.lista, public.notas to authenticated;
 grant execute on function public.minha_familia(), public.meu_slot(), public.sou_titular(), public.pode_ver(text, uuid),
   public.criar_familia(text, text), public.convidar_membro(text, text), public.cancelar_convite(),
   public.aceitar_convite(), public.atualizar_meu_nome(text) to authenticated;
@@ -263,7 +264,7 @@ create policy cofre_apagar on storage.objects for delete to authenticated
 do $$
 declare t text;
 begin
-  foreach t in array array['contas', 'entidades', 'transacoes', 'documentos', 'familias', 'membros'] loop
+  foreach t in array array['contas', 'entidades', 'transacoes', 'documentos', 'lista', 'notas', 'familias', 'membros'] loop
     if not exists (select 1 from pg_publication_tables
                    where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = t) then
       execute format('alter publication supabase_realtime add table public.%I', t);

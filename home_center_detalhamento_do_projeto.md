@@ -193,9 +193,12 @@ Permite ajustar o visual diretamente na ferramenta com salvamento automático (`
 | `js/hc-core.js` | Núcleo: utilitários (datas, dinheiro em **centavos**), catálogos de categorias/contas/entidades/tipos de documento, **camada de dados `HC.store`**, **arquivos `HC.arquivos` (IndexedDB)** e componentes de UI (modal, confirmação, controles segmentados). |
 | `js/hc-financeiro.js` | Módulo Financeiro completo (Onda 1). |
 | `js/hc-cofre.js` | Cofre de Documentos + Radar de Vencimentos (Onda 1). |
+| `js/hc-compras.js` | Compras: lista do casal (escrita livre, IA separa por seção) e notas fiscais NFC-e pelo QR Code (preços, risca a lista, lança no Financeiro). |
 
 | `js/hc-config.js` | Endereço e chave **anon** do Supabase. Vazio = modo local. **Nunca** a chave `service_role`. |
 | `js/hc-nuvem.js` | Modo nuvem: login (Supabase Auth), família/convite, sincronização do `HC.store` com o Postgres, tempo real e arquivos do Cofre no Storage. |
+| `supabase/functions/ler-pdf` · `supabase/functions/compras` | Edge Functions (Gemini): ler fatura/extrato em PDF; organizar a lista e ler a NFC-e no site da SEFAZ. Segredo `GEMINI_API_KEY`; *Verify JWT* desligado (a função confere o login). |
+| `supabase/migracao-compras.sql` | Tabelas `lista` e `notas` (para quem já tinha rodado o schema antes das Compras). |
 | `supabase/schema.sql` | Banco completo (tabelas, regras RLS, funções de família/convite, bucket `cofre`, realtime). Roda uma vez no SQL Editor; pode rodar de novo sem estragar nada. |
 
 * **Dois modos.** Com `hc-config.js` vazio o app funciona como protótipo local: `localStorage` (`home_center_dados_v1`) + IndexedDB (`home_center_arquivos`) e o login é ilustrativo. Preenchido, liga o **modo nuvem (Supabase)** — as telas são as mesmas; só `HC.store` passa a sincronizar e `HC.arquivos` passa a usar o Storage.
@@ -223,7 +226,12 @@ Permite ajustar o visual diretamente na ferramenta com salvamento automático (`
 * **Integração com o Financeiro:** o lançamento editado mostra "Comprovantes no Cofre" com botão **Anexar documento** (já vinculado ao lançamento); a linha do livro-razão ganha um clipe quando há comprovante. Excluir lançamento ou entidade solta o vínculo, sem apagar o documento. "Apagar dados financeiros" não apaga o Cofre.
 * **Arquivos:** abrir em nova aba, baixar, trocar ou remover; prévia de imagens no formulário.
 
-### 8.4 Próximo passo
+### 8.4 Compras — entregue (Onda 2, parte 1)
+* **Lista de compras do casal:** escreva vários itens de uma vez ("2 kg de arroz, leite, 12 ovos e detergente"); com login a IA separa nome, quantidade e seção do mercado (sem login, um leitor local faz o básico). Item repetido não duplica; marcar vai para "No carrinho". Aparece na hora para os dois; badge na barra lateral.
+* **Nota fiscal pelo QR Code (NFC-e):** câmera do celular (BarcodeDetector ou jsQR), foto do QR ou link colado. A função `compras` abre a nota no site da SEFAZ (só endereços `.gov.br`), lê os produtos (layout padrão do portal; se o estado usar outro, a IA lê a página) e o app mostra para conferir.
+* **Ao guardar a nota:** risca da lista o que foi comprado, guarda os preços (busca "Quanto custou?" e "Último: R$ x" em cada item da lista) e, no Financeiro, liga a um lançamento que já existe (mesmo valor, até 3 dias — ex.: veio da fatura) ou lança um gasto novo em *Mercado*.
+
+### 8.5 Próximo passo
 1. Usar Financeiro + Cofre com dados reais por alguns dias e anotar ajustes (categorias, tipos de documento, avisos).
 2. Ligar o Supabase (seção 8.1), criar os dois logins e trazer os dados locais. Com a nuvem no ar, abre caminho para a captura automática (Android/iOS) e a leitura de documentos por IA.
 3. Onda 2: Compras (NFC-e) + Planos & Projetos.

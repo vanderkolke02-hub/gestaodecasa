@@ -259,6 +259,8 @@
     entidades: [],
     transacoes: [],
     documentos: [],
+    lista: [],  // lista de compras (itens)
+    notas: [],  // notas fiscais de compra (NFC-e) com os itens e preços
     regras: {},
     config: { metaMensal: { casal: 0, perfil1: 0, perfil2: 0 } },
     atualizadoEm: null,
@@ -266,7 +268,7 @@
 
   function completar(bruto) {
     const d = Object.assign(dadosVazios(), bruto && typeof bruto === 'object' ? bruto : {});
-    ['contas', 'entidades', 'transacoes', 'documentos'].forEach((k) => { if (!Array.isArray(d[k])) d[k] = []; });
+    ['contas', 'entidades', 'transacoes', 'documentos', 'lista', 'notas'].forEach((k) => { if (!Array.isArray(d[k])) d[k] = []; });
     if (!d.regras || typeof d.regras !== 'object') d.regras = {};
     d.config = Object.assign(dadosVazios().config, d.config || {});
     d.config.metaMensal = Object.assign({ casal: 0, perfil1: 0, perfil2: 0 }, d.config.metaMensal || {});
@@ -697,15 +699,76 @@
     },
     alertasCofre: (perfil) => store.radar(perfil, true).length,
 
+    /* ---------- Compras: lista e notas fiscais ---------- */
+    lista: (perfil) => D().lista.filter((x) => podeVer(x.escopo, perfil)),
+    salvarItemLista(it) {
+      const agora = new Date().toISOString();
+      const existente = it.id ? D().lista.find((x) => x.id === it.id) : null;
+      const limpo = {
+        id: it.id || util.uid('it'),
+        nome: String(it.nome || '').trim().slice(0, 80) || 'Item',
+        qtd: String(it.qtd || '').trim().slice(0, 30),
+        categoria: String(it.categoria || 'outros').slice(0, 30),
+        comprado: Boolean(it.comprado),
+        compradoEm: it.comprado ? (it.compradoEm || agora) : null,
+        escopo: ESCOPOS.includes(it.escopo) ? it.escopo : 'casal',
+        criadoPor: it.criadoPor || (existente && existente.criadoPor) || slotSessao || null,
+        criadoEm: it.criadoEm || (existente && existente.criadoEm) || agora,
+        atualizadoEm: agora,
+      };
+      upsert(D().lista, limpo);
+      mudou();
+      return limpo;
+    },
+    removerItensLista(ids) {
+      const apagar = new Set(ids);
+      D().lista = D().lista.filter((x) => !apagar.has(x.id));
+      mudou();
+    },
+    notas: (perfil) => D().notas.filter((x) => podeVer(x.escopo, perfil)),
+    nota: (id) => D().notas.find((x) => x.id === id) || null,
+    salvarNota(n) {
+      const agora = new Date().toISOString();
+      const num = (v) => Math.max(0, Math.round(Number(v) || 0));
+      const limpo = {
+        id: n.id || util.uid('nf'),
+        chave: String(n.chave || '').replace(/\D/g, '').slice(0, 44) || null,
+        url: String(n.url || '').slice(0, 600) || null,
+        mercado: String(n.mercado || '').trim().slice(0, 100) || 'Compra',
+        cnpj: String(n.cnpj || '').trim().slice(0, 20) || null,
+        data: util.validaISO(n.data) ? n.data : util.hoje(),
+        total: num(n.total),
+        itens: (Array.isArray(n.itens) ? n.itens : []).slice(0, 400).map((i) => ({
+          nome: String(i.nome || '').trim().slice(0, 100) || 'Item',
+          qtd: Number(i.qtd) > 0 ? Math.round(Number(i.qtd) * 1000) / 1000 : 1,
+          unidade: String(i.unidade || 'UN').trim().slice(0, 6).toUpperCase(),
+          valorUnit: num(i.valorUnit),
+          valorTotal: num(i.valorTotal),
+        })),
+        transacaoId: n.transacaoId || null,
+        escopo: ESCOPOS.includes(n.escopo) ? n.escopo : 'casal',
+        criadoPor: n.criadoPor || slotSessao || null,
+        criadoEm: n.criadoEm || agora,
+        atualizadoEm: agora,
+      };
+      upsert(D().notas, limpo);
+      mudou();
+      return limpo;
+    },
+    removerNota(id) {
+      D().notas = D().notas.filter((x) => x.id !== id);
+      mudou();
+    },
+
     /* ---------- Backup ---------- */
     exportar: () => ({ app: 'home-center', tipo: 'backup', versao: VERSAO, exportadoEm: new Date().toISOString(), dados: D() }),
     importar(obj) {
       const fonte = obj && obj.app === 'home-center' && obj.dados ? obj.dados : obj;
       if (!fonte || !Array.isArray(fonte.transacoes) || !Array.isArray(fonte.contas)) return false;
-      const documentosAtuais = D().documentos;
+      const atuais = D();
       dados = completar(JSON.parse(JSON.stringify(fonte)));
-      // Backups antigos (antes do Cofre) não trazem documentos: mantém os atuais
-      if (!Array.isArray(fonte.documentos)) dados.documentos = documentosAtuais;
+      // Backups antigos (antes do Cofre / das Compras) não trazem essas partes: mantém as atuais
+      ['documentos', 'lista', 'notas'].forEach((k) => { if (!Array.isArray(fonte[k])) dados[k] = atuais[k]; });
       soltarVinculosOrfaos();
       mudou();
       return true;
@@ -746,9 +809,9 @@
 
     /** Apaga o financeiro (contas, entidades, lançamentos). O Cofre fica, só perde os vínculos. */
     apagarTudo() {
-      const documentos = D().documentos;
+      const { documentos, lista, notas } = D();
       dados = dadosVazios();
-      dados.documentos = documentos;
+      Object.assign(dados, { documentos, lista, notas });
       soltarVinculosOrfaos();
       mudou();
     },
@@ -949,6 +1012,10 @@
     olho: '<path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z"/><circle cx="12" cy="12" r="3"/>',
     clipe: '<path d="m20 11.5-8.2 8.2a5 5 0 0 1-7.1-7.1l8.5-8.5a3.3 3.3 0 0 1 4.7 4.7l-8.5 8.5a1.7 1.7 0 0 1-2.4-2.4l7.8-7.8"/>',
     pasta: '<path d="M3.5 7.5A2.5 2.5 0 0 1 6 5h4l2 2.5h6A2.5 2.5 0 0 1 20.5 10v7.5A2.5 2.5 0 0 1 18 20H6a2.5 2.5 0 0 1-2.5-2.5v-10Z"/>',
+    carrinho: '<path d="M3 4h2l2.2 10.5a2 2 0 0 0 2 1.5h7.6a2 2 0 0 0 2-1.5L20.5 8H6.2"/><circle cx="10" cy="19.5" r="1.3"/><circle cx="17" cy="19.5" r="1.3"/>',
+    qr: '<rect x="3.5" y="3.5" width="6.5" height="6.5" rx="1"/><rect x="14" y="3.5" width="6.5" height="6.5" rx="1"/><rect x="3.5" y="14" width="6.5" height="6.5" rx="1"/><path d="M14 14h2.5v2.5H14zM18 18h2.5v2.5H18zM14 18.5v2M18 14h2.5"/>',
+    camera: '<path d="M4 8h3l1.5-2.5h7L17 8h3a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1Z"/><circle cx="12" cy="13" r="3.5"/>',
+    brilho: '<path d="M12 3.5 13.8 9 19.5 10.5 13.8 12.2 12 18 10.2 12.2 4.5 10.5 10.2 9Z"/><path d="M18.5 3.5v3M17 5h3"/>',
   };
 
   ui.icone = (nome, classe) => `<svg class="${classe || 'w-4 h-4'}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONES[nome] || ''}</svg>`;
