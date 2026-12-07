@@ -1937,6 +1937,10 @@
       const nome = el.files[0] ? el.files[0].name : 'Escolher arquivo OFX, CSV ou PDF';
       const alvo = raiz.querySelector('[data-nome-arquivo]');
       if (alvo) alvo.textContent = nome;
+      // Escolheu o arquivo → já simula, sem precisar tocar no botão
+      const formConc = el.closest('#fin-conc-form');
+      const botao = formConc.querySelector('button[type="submit"]');
+      if (el.files[0] && !(botao && botao.disabled)) analisarExtrato(formConc);
       return;
     }
     if (el.id === 'fin-backup-arquivo' && el.files[0]) {
