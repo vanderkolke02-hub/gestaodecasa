@@ -334,6 +334,26 @@
 
   /** Regras de visibilidade (as 3 camadas do Home Center). */
   const podeVer = (escopo, perfil) => (perfil === 'casal' ? escopo === 'casal' : escopo === 'casal' || escopo === perfil);
+
+  /**
+   * Compras do casal feitas numa conta pessoal: guarda o nome da conta no lançamento,
+   * para a outra pessoa ver "Cartão Santander de Fulano" sem receber a conta em si.
+   * Devolve true se mudou algo.
+   */
+  function anotarNomesConta(t) {
+    let mudouAlgo = false;
+    [['contaId', 'contaNome'], ['contaDestinoId', 'contaDestinoNome']].forEach(([campoId, campoNome]) => {
+      const c = t[campoId] && D().contas.find((x) => x.id === t[campoId]);
+      if (!c) return; // conta que este perfil não enxerga: mantém o nome guardado
+      const nome = t.escopo === 'casal' && c.dono !== 'casal' ? c.nome : null;
+      if ((t[campoNome] || null) !== nome) {
+        if (nome) t[campoNome] = nome; else delete t[campoNome];
+        mudouAlgo = true;
+      }
+    });
+    return mudouAlgo;
+  }
+  const anotarTodosNomesConta = () => D().transacoes.reduce((m, t) => anotarNomesConta(t) || m, false);
   const podeLancar = (escopo, perfil) => (slotSessao
     ? escopo === 'casal' || escopo === slotSessao
     : perfil === 'casal' || escopo === 'casal' || escopo === perfil);
@@ -406,7 +426,9 @@
       nuvem = adaptador;
       slotSessao = slot;
       dados = completar(bruto);
-      notificar();
+      // Lançamentos antigos do casal em conta pessoal ainda sem o nome da conta
+      if (anotarTodosNomesConta()) mudou();
+      else notificar();
     },
     desconectarNuvem() {
       nuvem = null;
@@ -450,6 +472,7 @@
       };
       if (c.exemplo) limpo.exemplo = true;
       upsert(D().contas, limpo);
+      anotarTodosNomesConta(); // renomeou ou mudou o dono: atualiza o nome guardado nas compras do casal
       mudou();
       return limpo;
     },
@@ -522,6 +545,9 @@
         atualizadoEm: agora,
       };
       if (t.exemplo) limpo.exemplo = true;
+      if (t.contaNome) limpo.contaNome = t.contaNome;
+      if (t.contaDestinoNome) limpo.contaDestinoNome = t.contaDestinoNome;
+      anotarNomesConta(limpo);
       upsert(D().transacoes, limpo);
       mudou();
       return limpo;

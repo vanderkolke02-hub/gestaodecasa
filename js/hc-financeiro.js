@@ -70,9 +70,10 @@
   }
 
   /** Nome de uma conta que este perfil não enxerga (ex.: cartão pessoal do outro, com compra do casal). */
-  const nomeContaPrivada = (t) => {
+  const nomeContaPrivada = (t, destino) => {
     const dono = t.criadoPor || t.autor;
-    return dono && dono !== 'casal' && dono !== ctx.perfil ? `Conta privada de ${nomePerfil(dono)}` : 'Conta privada';
+    const nome = (destino ? t.contaDestinoNome : t.contaNome) || 'Conta privada';
+    return dono && dono !== 'casal' && dono !== ctx.perfil ? `${nome} de ${nomePerfil(dono)}` : nome;
   };
   const opcao = (valor, texto, selecionado) => `<option value="${esc(valor)}"${valor === selecionado ? ' selected' : ''}>${esc(texto)}</option>`;
   const opcoesCategoria = (tipo, sel, comNova) => store.categorias(tipo).map((c) => opcao(c.id, c.nome, sel)).join('')
@@ -585,6 +586,7 @@
     c.categoriasTocadas = new Set();
     c.dicas = {};
     c.transferencias = {};
+    c.escopos = {}; // conta pessoal: cada linha pode virar "Casal" (padrão: dono da conta)
     const conta = store.conta(c.contaId);
     const cartoes = cartoesParaPagamento(conta);
     c.resultado.novos.forEach((n) => {
@@ -845,10 +847,11 @@
         }
         const tipo = l.valor < 0 ? 'despesa' : 'receita';
         const categoria = c.categorias[n.i] || store.sugerirCategoria(l.descricao, tipo);
-        const ent = store.sugerirEntidade(categoria, escopo);
+        const escopoLinha = (c.escopos && c.escopos[n.i]) || escopo;
+        const ent = store.sugerirEntidade(categoria, escopoLinha);
         store.salvarTransacao({
           tipo, valor: Math.abs(l.valor), data: l.data, dataCompra: l.dataCompra || null, descricao: l.descricao, categoria,
-          contaId: c.contaId, entidadeId: ent ? ent.id : null, escopo, autor: ctx.perfil,
+          contaId: c.contaId, entidadeId: ent ? ent.id : null, escopo: escopoLinha, autor: ctx.perfil,
           status: 'conciliado', origem: 'importacao', importRef: l.ref || null,
         });
         if (c.categoriasTocadas.has(n.i)) store.aprender(l.descricao, categoria);
@@ -1100,9 +1103,9 @@
     const destino = t.contaDestinoId ? store.conta(t.contaDestinoId) : null;
     const ent = t.entidadeId ? store.entidade(t.entidadeId) : null;
     const icone = t.tipo === 'receita' ? 'entrada' : t.tipo === 'transferencia' ? 'transf' : 'saida';
-    const nomeConta = (c, id) => (c ? c.nome : id ? nomeContaPrivada(t) : '?');
+    const nomeConta = (c, id, ehDestino) => (c ? c.nome : id ? nomeContaPrivada(t, ehDestino) : '?');
     const meta = t.tipo === 'transferencia'
-      ? `${nomeConta(conta, t.contaId)} → ${nomeConta(destino, t.contaDestinoId)}`
+      ? `${nomeConta(conta, t.contaId)} → ${nomeConta(destino, t.contaDestinoId, true)}`
       : [store.nomeCategoria(t.categoria), t.contaId ? nomeConta(conta, t.contaId) : ''].filter(Boolean).join(' · ');
     const pendente = t.status === 'pendente';
     const rotuloStatus = pendente ? 'Pendente' : 'Conciliado';
@@ -1302,12 +1305,14 @@
         <div class="text-[11px] text-white/50 mt-1">${nota}</div>
       </div>`;
 
+    const contaDaConc = store.conta(c.contaId);
+    const contaPessoal = contaDaConc && contaDaConc.dono !== 'casal' ? contaDaConc : null;
     const secNovos = r.novos.length ? `
       <section class="hc-panel p-4 sm:p-5">
         <div class="flex flex-wrap items-center justify-between gap-2 px-1">
           <div>
             <h3 class="text-sm font-semibold text-white">Novos no extrato</h3>
-            <p class="text-[11px] text-white/50">Não existem no Home Center. Marque os que devem entrar (já como conciliados).</p>
+            <p class="text-[11px] text-white/50">Não existem no Home Center. Marque os que devem entrar (já como conciliados).${contaPessoal ? ' Conta pessoal: troque para <b class="text-white/75">Casal</b> o que é dos dois.' : ''}</p>
           </div>
           <div class="flex gap-1.5">
             <button type="button" class="hc-btn hc-btn-sm" data-acao="conc-todos">Marcar todos</button>
@@ -1332,7 +1337,9 @@
                       <select class="hc-field !py-1.5 !text-xs w-full" data-conc-transf="${n.i}" aria-label="Cartão pago por ${esc(n.linha.descricao)}">
                         ${cartoesParaPagamento(store.conta(c.contaId)).map((x) => opcao(x.id, x.nome, c.transferencias[n.i])).join('')}
                       </select></label>`
-                  : `<select class="hc-field !py-1.5 !text-xs w-full sm:w-52" data-conc-cat="${n.i}" aria-label="Categoria de ${esc(n.linha.descricao)}">${opcoesCategoria(tipo, c.categorias[n.i], true)}</select>`}
+                  : `${contaPessoal ? `<select class="hc-field !py-1.5 !text-xs w-full sm:w-24" data-conc-escopo="${n.i}" aria-label="Quem vê ${esc(n.linha.descricao)}">
+                        ${opcao(contaPessoal.dono, 'Meu', (c.escopos && c.escopos[n.i]) || contaPessoal.dono)}${opcao('casal', 'Casal', (c.escopos && c.escopos[n.i]) || contaPessoal.dono)}
+                      </select>` : ''}<select class="hc-field !py-1.5 !text-xs w-full sm:w-52" data-conc-cat="${n.i}" aria-label="Categoria de ${esc(n.linha.descricao)}">${opcoesCategoria(tipo, c.categorias[n.i], true)}</select>`}
                 <span class="text-[13px] text-right sm:w-28 shrink-0">${htmlValorAssinado(n.linha.valor)}</span>
               </div>`;
           }).join('')}
@@ -1596,7 +1603,7 @@
     const oculta = (id) => Boolean(id) && !store.conta(id);
     const contaTravada = oculta(t.contaId);
     const destinoTravado = oculta(t.contaDestinoId);
-    const opContas = (sel) => (oculta(sel) ? opcao(sel, nomeContaPrivada(t), sel) : '')
+    const opContas = (sel) => (oculta(sel) ? opcao(sel, nomeContaPrivada(t, sel === t.contaDestinoId && sel !== t.contaId), sel) : '')
       + contas.map((c) => opcao(c.id, `${c.nome} · ${nomePerfil(c.dono)}`, sel)).join('');
     const origemTexto = { manual: 'lançamento manual', rapido: 'lançamento rápido', importacao: 'importação de extrato' }[t.origem] || 'manual';
 
@@ -2140,6 +2147,10 @@
     }
     if (el.dataset.concTransf !== undefined && estado.conc) {
       estado.conc.transferencias[Number(el.dataset.concTransf)] = el.value;
+      return;
+    }
+    if (el.dataset.concEscopo !== undefined && estado.conc) {
+      estado.conc.escopos[Number(el.dataset.concEscopo)] = el.value;
       return;
     }
     if (el.dataset.concCat !== undefined && estado.conc) {
