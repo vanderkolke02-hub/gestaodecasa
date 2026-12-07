@@ -1139,7 +1139,7 @@
             <label class="hc-dropzone" data-dropzone>
               <input type="file" name="arquivo" accept=".ofx,.qfx,.csv,.txt,.pdf,application/pdf" class="sr-only">
               <span class="hc-accent-text">${ui.icone('upload', 'w-6 h-6')}</span>
-              <span class="text-sm font-semibold text-white" data-nome-arquivo>Escolher arquivo OFX, CSV ou PDF</span>
+              <span class="text-sm font-semibold text-white max-w-full truncate px-2" data-nome-arquivo>Escolher arquivo OFX, CSV ou PDF</span>
               <span class="text-[11px] text-white/50">Extrato da conta ou fatura do cartão. PDF é lido por IA${pdfDisponivel() ? '' : ' (precisa do login na nuvem)'}</span>
             </label>
             <details class="group">
