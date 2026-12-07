@@ -608,6 +608,28 @@
       const refs = r.antecipado ? [mes, util.addMeses(mes, 1)] : [mes];
       return refs.filter((ref) => store.dataCreditoRecarga(r, ref) <= hoje);
     },
+    /** Já tem crédito deste mês de referência no vale? (a recarga estimada ou um crédito importado do extrato) */
+    recargaLancada(contaId, ref) {
+      return D().transacoes.some((t) => t.contaId === contaId && util.mesDe(t.data) === ref
+        && (t.id === `rec_${contaId}_${ref}` || (t.tipo === 'receita' && t.origem === 'importacao' && t.categoria === 'beneficios')));
+    },
+    /** Lança a recarga estimada de um mês de referência (se ainda não houver crédito dele). */
+    lancarRecarga(c, ref) {
+      const r = c.recarga;
+      if (!r || store.recargaLancada(c.id, ref)) return false;
+      const calc = store.valorRecarga(c, ref);
+      const credito = store.dataCreditoRecarga(r, ref);
+      store.salvarTransacao({
+        // Antecipado: conta no mês de referência; a data real do crédito fica guardada
+        id: `rec_${c.id}_${ref}`, tipo: 'receita', valor: calc.valor,
+        data: r.antecipado ? `${ref}-01` : credito,
+        dataCompra: r.antecipado ? credito : null,
+        descricao: `Recarga ${c.nome} · ${util.nomeMes(ref).split(' ')[0].toLowerCase()}${calc.dias ? ` (${calc.fixo ? 'fixo + ' : ''}${calc.dias} dias úteis)` : ''}`,
+        categoria: 'beneficios', contaId: c.id, escopo: c.dono, autor: c.dono,
+        status: 'pendente', origem: 'recarga', obs: 'Valor estimado — o extrato do vale corrige.',
+      });
+      return true;
+    },
     gerarRecargas() {
       const hoje = util.hoje();
       let n = 0;
@@ -620,21 +642,7 @@
           if (slotSessao && !podeVer(c.dono, slotSessao)) return;
           store.recargasDevidas(r, hoje).forEach((ref) => {
             if (r.ultimoMes && r.ultimoMes >= ref) return;
-            const calc = store.valorRecarga(c, ref);
-            const id = `rec_${c.id}_${ref}`;
-            const credito = store.dataCreditoRecarga(r, ref);
-            if (!D().transacoes.some((t) => t.id === id)) {
-              store.salvarTransacao({
-                // Antecipado: conta no mês de referência; a data real do crédito fica guardada
-                id, tipo: 'receita', valor: calc.valor,
-                data: r.antecipado ? `${ref}-01` : credito,
-                dataCompra: r.antecipado ? credito : null,
-                descricao: `Recarga ${c.nome} · ${util.nomeMes(ref).split(' ')[0].toLowerCase()}${calc.dias ? ` (${calc.fixo ? 'fixo + ' : ''}${calc.dias} dias úteis)` : ''}`,
-                categoria: 'beneficios', contaId: c.id, escopo: c.dono, autor: c.dono,
-                status: 'pendente', origem: 'recarga', obs: 'Valor estimado — o extrato do vale corrige.',
-              });
-              n += 1;
-            }
+            if (store.lancarRecarga(c, ref)) n += 1;
             r.ultimoMes = ref;
             mexeu = true;
           });

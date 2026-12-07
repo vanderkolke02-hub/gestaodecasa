@@ -2034,7 +2034,7 @@
               <input class="hc-field" name="recValor" inputmode="numeric" data-dinheiro autocomplete="off" placeholder="0,00" value="${rec.valor ? util.centavosParaTexto(rec.valor) : ''}">
             </label>
             <label class="block">
-              <span class="hc-label">Dia do crédito</span>
+              <span class="hc-label" data-rec-dia-rotulo>${rec.antecipado ? 'Dia que cai (mês anterior)' : 'Dia do crédito'}</span>
               <input class="hc-field" name="recDia" type="number" min="1" max="31" inputmode="numeric" value="${esc(rec.dia)}">
             </label>
             <label class="col-span-2 block" data-rec-diario>
@@ -2045,10 +2045,7 @@
               <input type="checkbox" class="hc-check mt-0.5" name="recAntecipado"${rec.antecipado ? ' checked' : ''}>
               <span>O crédito cai no mês anterior <span class="text-white/45">(ex.: crédito em 30/11 que é o vale de dezembro)</span></span>
             </label>
-            <label class="col-span-2 flex items-start gap-2 text-[12.5px] text-white/80 cursor-pointer" data-rec-agora>
-              <input type="checkbox" class="hc-check mt-0.5" name="recAgora">
-              <span>Lançar já a recarga de <span data-rec-agora-mes></span> <span class="text-white/45">(deixe desmarcado se ela já está no saldo inicial)</span></span>
-            </label>
+            <div class="col-span-2 space-y-2" data-rec-agora></div>
           </div>
           <p class="text-[11px] text-white/55 leading-relaxed" data-rec-previa></p>
           <div class="flex flex-wrap items-center justify-between gap-2" data-rec-feriados>
@@ -2086,12 +2083,10 @@
           sabado: campo('recSabado').value === '1',
           antecipado: campo('recAntecipado').checked,
         });
-        // Último mês de referência cujo crédito já caiu e que ainda não foi lançado
-        const pendenteAgora = (r) => {
-          const devidas = store.recargasDevidas(r);
-          const ultima = devidas[devidas.length - 1] || null;
-          return ultima && !(rec.ultimoMes && rec.ultimoMes >= ultima) ? ultima : null;
-        };
+        // Meses de referência cujo crédito já caiu e que ainda não têm lançamento (um checkbox para cada)
+        const pendentes = (r) => store.recargasDevidas(r).filter((ref) => !(existente && store.recargaLancada(existente.id, ref)));
+        const desmarcados = new Set();
+        const marcados = (r) => pendentes(r).filter((ref) => !desmarcados.has(ref));
         const atualizarVale = () => {
           const ehVale = campo('tipo').value === 'beneficio';
           form.querySelector('[data-so-vale]').classList.toggle('hidden', !ehVale);
@@ -2102,12 +2097,16 @@
           form.querySelector('[data-rec-fixo]').classList.toggle('hidden', r.modo !== 'misto');
           form.querySelector('[data-rec-rotulo]').textContent = porDia ? 'Valor por dia (R$)' : 'Valor por mês (R$)';
           // Só pergunta se o crédito de algum mês já caiu e ainda não foi lançado
-          const pend = pendenteAgora(r);
-          form.querySelector('[data-rec-agora]').classList.toggle('hidden', !pend);
-          if (pend) form.querySelector('[data-rec-agora-mes]').textContent = util.nomeMes(pend);
+          form.querySelector('[data-rec-dia-rotulo]').textContent = r.antecipado ? 'Dia que cai (mês anterior)' : 'Dia do crédito';
+          const caixa = form.querySelector('[data-rec-agora]');
+          caixa.innerHTML = pendentes(r).map((ref) => `
+            <label class="flex items-start gap-2 text-[12.5px] text-white/80 cursor-pointer">
+              <input type="checkbox" class="hc-check mt-0.5" data-rec-lancar="${ref}"${desmarcados.has(ref) ? '' : ' checked'}>
+              <span>Lançar a recarga de ${esc(util.nomeMes(ref))} <span class="text-white/45">(crédito em ${util.fmtData(store.dataCreditoRecarga(r, ref))}; desmarque se ela já está no saldo inicial)</span></span>
+            </label>`).join('');
           const previa = form.querySelector('[data-rec-previa]');
           if (r.modo === 'nao' || (!r.valor && !(r.modo === 'misto' && r.fixo))) { previa.textContent = r.modo === 'nao' ? 'Sem recarga automática: lance os créditos à mão ou pela conciliação.' : ''; return; }
-          const base = r.antecipado ? util.addMeses(mesAtual, 1) : mesAtual;
+          const base = mesAtual;
           const linhas = [0, 1].map((k) => {
             const mes = util.addMeses(base, k);
             if (r.modo === 'fixo') return `${util.nomeMes(mes)}: ${brl(r.valor)}`;
@@ -2115,7 +2114,7 @@
             if (r.modo === 'misto') return `${util.nomeMes(mes)}: ${brl(r.fixo)} + ${dias} dias úteis × ${brl(r.valor)} = ${brl(r.fixo + dias * r.valor)}`;
             return `${util.nomeMes(mes)}: ${dias} dias úteis × ${brl(r.valor)} = ${brl(dias * r.valor)}`;
           });
-          previa.innerHTML = `${linhas.map(esc).join('<br>')}<br><span class="text-white/40">${r.antecipado ? `Entra sozinha no dia ${r.dia} do mês anterior (ex.: ${util.fmtData(store.dataCreditoRecarga(r, base))} vale para ${util.nomeMes(base)}) e conta no mês de referência` : `Entra sozinha no dia ${r.dia} de cada mês`}${porDia ? ', já sem os feriados' : ''}. O extrato do vale corrige o valor.</span>`;
+          previa.innerHTML = `${linhas.map(esc).join('<br>')}<br><span class="text-white/40">${r.antecipado ? `Entra sozinha no dia ${r.dia} do mês anterior (o vale de ${util.nomeMes(base).split(' ')[0].toLowerCase()} cai em ${util.fmtData(store.dataCreditoRecarga(r, base))}) e conta no mês de referência` : `Entra sozinha no dia ${r.dia} de cada mês`}${porDia ? ', já sem os feriados' : ''}. O extrato do vale corrige o valor.</span>`;
         };
         const atualizarTextoFeriados = () => {
           const cfg = store.configFeriados();
@@ -2126,7 +2125,11 @@
         form.addEventListener('change', atualizarTextoFeriados);
         form.querySelector('[data-ajustar-feriados]').addEventListener('click', () => abrirFeriados(() => { atualizarTextoFeriados(); atualizarVale(); }));
         atualizarTextoFeriados();
-        form.addEventListener('change', atualizarVale);
+        form.addEventListener('change', (ev) => {
+          const ref = ev.target.dataset && ev.target.dataset.recLancar;
+          if (ref) { if (ev.target.checked) desmarcados.delete(ref); else desmarcados.add(ref); return; }
+          atualizarVale();
+        });
         form.addEventListener('input', (ev) => { if (['recValor', 'recFixo', 'recDia'].includes(ev.target.name)) atualizarVale(); });
         atualizarVale();
         const btnExcluir = form.querySelector('[data-excluir]');
@@ -2153,6 +2156,7 @@
           }
           const r = lerRecarga();
           let recarga = null;
+          let lancarAgora = [];
           if (campo('tipo').value === 'beneficio' && r.modo !== 'nao') {
             if (!r.valor && !(r.modo === 'misto' && r.fixo)) {
               const erro = form.querySelector('[data-erro]');
@@ -2161,13 +2165,11 @@
               campo('recValor').focus();
               return;
             }
-            // Mês já resolvido: o que já foi lançado; se há crédito pendente e não pediu para lançar, ele também
+            // Os meses cujo crédito já caiu ficam resolvidos aqui (lançados os marcados); os próximos entram sozinhos
             const devidas = store.recargasDevidas(r);
-            let ultimoMes = rec.ultimoMes || null;
-            const pend = pendenteAgora(r);
-            if (pend) ultimoMes = campo('recAgora').checked ? util.addMeses(pend, -1) : pend;
-            else if (!ultimoMes && devidas.length) ultimoMes = devidas[devidas.length - 1];
+            const ultimoMes = devidas.length ? devidas[devidas.length - 1] : (rec.ultimoMes && rec.ultimoMes < mesAtual ? rec.ultimoMes : null);
             recarga = Object.assign({}, r, { ultimoMes });
+            lancarAgora = marcados(r);
           }
           const salva = store.salvarConta(Object.assign({}, existente || {}, {
             nome,
@@ -2176,7 +2178,9 @@
             saldoInicial: util.lerValor(form.elements.namedItem('saldo').value) || 0,
             recarga,
           }));
-          const novas = store.gerarRecargas();
+          let novas = 0;
+          store.emLote(() => { lancarAgora.forEach((ref) => { if (store.lancarRecarga(salva, ref)) novas += 1; }); });
+          novas += store.gerarRecargas();
           if (!existente) estado.ultimaConta[ctx.perfil] = salva.id;
           fechar();
           render(false);
