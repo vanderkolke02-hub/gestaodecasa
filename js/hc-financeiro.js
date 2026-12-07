@@ -21,7 +21,7 @@
   const brl = util.brl;
 
   const JANELA_DIAS = 4; // tolerância de data na conciliação (compras no cartão costumam cair dias depois)
-  const RE_PAGAMENTO_FATURA = /pagamento (de )?fatura|pgto fatura|pagto fatura|pag fatura|fatura (do )?cartao|pagamento recebido|pagamento efetuado/;
+  const RE_PAGAMENTO_FATURA = /pagamento (de |do |da )?(fatura|cartao)|pgto (de |do )?(fatura|cartao)|pagto (de |do )?(fatura|cartao)|pag (de |do )?(fatura|cartao)|fatura (do |de )?cartao|deb(ito)? aut(omatico|om)?\.? (de |da |do )?(fatura|cartao)|pag(to|amento)? fat( |$)|fat(ura)? (do |de )?cart|pagamento recebido|pagamento efetuado/;
 
   const ABAS = [
     { id: 'lancamentos', nome: 'Lançamentos' },
@@ -498,6 +498,15 @@
     return { encontrados, novos, semPar, inicio, fim };
   }
 
+  /** Cartões que podem receber o pagamento da fatura, o mais provável primeiro (mesmo banco no nome). */
+  function cartoesParaPagamento(conta) {
+    const cartoes = store.contasLancaveis(ctx.perfil).filter((x) => x.tipo === 'cartao');
+    if (!conta) return cartoes;
+    const palavras = util.palavras(conta.nome);
+    const pontos = (x) => util.palavras(x.nome).filter((p) => palavras.includes(p)).length + (x.dono === conta.dono ? 0.5 : 0);
+    return cartoes.sort((a, b) => pontos(b) - pontos(a));
+  }
+
   function recalcularConciliacao() {
     const c = estado.conc;
     c.linhas = c.brutas.map((l) => Object.assign({}, l, { valor: c.inverter ? -l.valor : l.valor }));
@@ -506,11 +515,21 @@
     c.categorias = {};
     c.categoriasTocadas = new Set();
     c.dicas = {};
+    c.transferencias = {};
+    const conta = store.conta(c.contaId);
+    const cartoes = cartoesParaPagamento(conta);
     c.resultado.novos.forEach((n) => {
       const tipo = n.linha.valor < 0 ? 'despesa' : 'receita';
       c.categorias[n.i] = store.sugerirCategoria(n.linha.descricao, tipo);
-      if (RE_PAGAMENTO_FATURA.test(util.norm(n.linha.descricao))) {
-        c.dicas[n.i] = 'Parece pagamento de fatura — registre como transferência entre contas.';
+      const pagamento = RE_PAGAMENTO_FATURA.test(util.norm(n.linha.descricao));
+      if (pagamento && conta && conta.tipo !== 'cartao' && n.linha.valor < 0 && cartoes.length) {
+        // Saída da conta para pagar a fatura → vira transferência para o cartão
+        c.transferencias[n.i] = cartoes[0].id;
+        c.selecionados.add(n.i);
+      } else if (pagamento) {
+        c.dicas[n.i] = conta && conta.tipo === 'cartao'
+          ? 'Pagamento da fatura — já entra pela conta corrente; deixe desmarcado.'
+          : 'Parece pagamento de fatura — cadastre o cartão em Contas e cadastros para virar transferência.';
       } else {
         c.selecionados.add(n.i);
       }
@@ -734,6 +753,16 @@
       c.resultado.novos.forEach((n) => {
         if (!c.selecionados.has(n.i)) return;
         const l = n.linha;
+        const destino = c.transferencias && c.transferencias[n.i];
+        if (destino) {
+          store.salvarTransacao({
+            tipo: 'transferencia', valor: Math.abs(l.valor), data: l.data, descricao: l.descricao,
+            contaId: c.contaId, contaDestinoId: destino, escopo, autor: ctx.perfil,
+            status: 'conciliado', origem: 'importacao', importRef: l.ref || null,
+          });
+          nNovos += 1;
+          return;
+        }
         const tipo = l.valor < 0 ? 'despesa' : 'receita';
         const categoria = c.categorias[n.i] || store.sugerirCategoria(l.descricao, tipo);
         const ent = store.sugerirEntidade(categoria, escopo);
@@ -1216,7 +1245,12 @@
                     <span class="block text-[11px] text-white/50">${util.fmtData(n.linha.data)}${c.dicas[n.i] ? ` · <span class="text-amber-300">${esc(c.dicas[n.i])}</span>` : ''}</span>
                   </span>
                 </label>
-                <select class="hc-field !py-1.5 !text-xs w-full sm:w-52" data-conc-cat="${n.i}" aria-label="Categoria de ${esc(n.linha.descricao)}">${opcoesCategoria(tipo, c.categorias[n.i])}</select>
+                ${c.transferencias && c.transferencias[n.i]
+                  ? `<label class="w-full sm:w-52"><span class="block text-[10px] text-white/50 mb-0.5">Pagamento da fatura → transferência para</span>
+                      <select class="hc-field !py-1.5 !text-xs w-full" data-conc-transf="${n.i}" aria-label="Cartão pago por ${esc(n.linha.descricao)}">
+                        ${cartoesParaPagamento(store.conta(c.contaId)).map((x) => opcao(x.id, x.nome, c.transferencias[n.i])).join('')}
+                      </select></label>`
+                  : `<select class="hc-field !py-1.5 !text-xs w-full sm:w-52" data-conc-cat="${n.i}" aria-label="Categoria de ${esc(n.linha.descricao)}">${opcoesCategoria(tipo, c.categorias[n.i])}</select>`}
                 <span class="text-[13px] text-right sm:w-28 shrink-0">${htmlValorAssinado(n.linha.valor)}</span>
               </div>`;
           }).join('')}
@@ -1957,6 +1991,10 @@
       if (el.checked) estado.conc.selecionados.add(i);
       else estado.conc.selecionados.delete(i);
       render(false);
+      return;
+    }
+    if (el.dataset.concTransf !== undefined && estado.conc) {
+      estado.conc.transferencias[Number(el.dataset.concTransf)] = el.value;
       return;
     }
     if (el.dataset.concCat !== undefined && estado.conc) {
