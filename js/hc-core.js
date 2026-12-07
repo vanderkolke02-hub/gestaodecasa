@@ -682,6 +682,35 @@
       mudou();
       return true;
     },
+    /**
+     * Desfaz o que veio de extratos/faturas (de uma conta ou de todas), só no que o perfil vê:
+     * apaga os lançamentos importados e devolve os lançados à mão ao estado anterior
+     * (pendente, sem vínculo com o extrato e na data original da compra).
+     * Com simular=true só conta, sem mudar nada.
+     */
+    desfazerImportacoes(contaId, perfil, simular) {
+      const d = D();
+      const daConta = (t) => !contaId || t.contaId === contaId || t.contaDestinoId === contaId;
+      const alvo = (t) => podeVer(t.escopo, perfil) && daConta(t);
+      const apagar = new Set(d.transacoes.filter((t) => alvo(t) && t.origem === 'importacao').map((t) => t.id));
+      const reverter = d.transacoes.filter((t) => alvo(t) && !apagar.has(t.id) && (t.importRef || t.dataCompra));
+      if (simular) return { apagados: apagar.size, revertidos: reverter.length };
+      if (!apagar.size && !reverter.length) return { apagados: 0, revertidos: 0 };
+      const agora = new Date().toISOString();
+      d.transacoes = d.transacoes
+        .filter((t) => !apagar.has(t.id))
+        .map((t) => {
+          if (!reverter.includes(t)) return t;
+          return Object.assign({}, t, {
+            status: 'pendente', importRef: null,
+            data: t.dataCompra || t.data, dataCompra: null, atualizadoEm: agora,
+          });
+        });
+      d.documentos.forEach((doc) => { if (doc.transacaoId && apagar.has(doc.transacaoId)) doc.transacaoId = null; });
+      mudou();
+      return { apagados: apagar.size, revertidos: reverter.length };
+    },
+
     /** Apaga o financeiro (contas, entidades, lançamentos). O Cofre fica, só perde os vínculos. */
     apagarTudo() {
       const documentos = D().documentos;

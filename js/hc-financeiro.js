@@ -1419,6 +1419,56 @@
       </div>`;
   }
 
+  /** Janela "Zerar importações do banco": escolhe a conta, mostra o que vai acontecer e confirma. */
+  function abrirDesfazerImportacoes() {
+    const perfil = ctx.perfil;
+    const contas = store.contasLancaveis(perfil)
+      .filter((c) => store.desfazerImportacoes(c.id, perfil, true).apagados + store.desfazerImportacoes(c.id, perfil, true).revertidos > 0);
+    const resumo = (contaId) => {
+      const r = store.desfazerImportacoes(contaId || null, perfil, true);
+      if (!r.apagados && !r.revertidos) return 'Nada importado nesta seleção.';
+      return `${plural(r.apagados, 'lançamento importado será apagado', 'lançamentos importados serão apagados')}`
+        + (r.revertidos ? ` e ${plural(r.revertidos, 'lançamento seu volta', 'lançamentos seus voltam')} a ficar pendente${r.revertidos === 1 ? '' : 's'} (na data original)` : '')
+        + '. Depois é só importar de novo.';
+    };
+    ui.modal({
+      titulo: 'Zerar importações do banco',
+      subtitulo: 'Apaga o que veio de extratos e faturas (OFX, CSV ou PDF). O que você lançou à mão continua.',
+      largura: 'max-w-md',
+      corpo: `
+        <form data-zerar class="space-y-4" novalidate>
+          <label class="block"><span class="hc-label">Conta</span>
+            <select name="conta" class="hc-field">
+              <option value="">Todas as contas</option>
+              ${contas.map((c) => opcao(c.id, `${c.nome} · ${tipoContaNome(c.tipo)}`, '')).join('')}
+            </select></label>
+          <p class="text-xs text-white/70 leading-relaxed" data-resumo>${esc(resumo(''))}</p>
+          ${store.slotSessao ? '<p class="text-[11px] text-white/45">Vale para a família: o que é do casal some para os dois. O pessoal de outra pessoa não é afetado.</p>' : ''}
+          <div class="flex justify-end gap-2">
+            <button type="button" class="hc-btn" data-cancelar>Cancelar</button>
+            <button type="submit" class="hc-btn hc-btn-danger">Zerar</button>
+          </div>
+        </form>`,
+      aoMontar: (painel, fechar) => {
+        const form = painel.querySelector('[data-zerar]');
+        const texto = painel.querySelector('[data-resumo]');
+        form.elements.conta.addEventListener('change', () => { texto.textContent = resumo(form.elements.conta.value); });
+        painel.querySelector('[data-cancelar]').addEventListener('click', fechar);
+        form.addEventListener('submit', (e) => {
+          e.preventDefault();
+          const r = store.desfazerImportacoes(form.elements.conta.value || null, perfil);
+          fechar();
+          estado.conc = null;
+          estado.filtro = filtroVazio();
+          render(false);
+          ctx.toast(r.apagados || r.revertidos
+            ? `Pronto: ${plural(r.apagados, 'importado apagado', 'importados apagados')}${r.revertidos ? `, ${plural(r.revertidos, 'lançamento voltou', 'lançamentos voltaram')} a pendente` : ''}.`
+            : 'Não havia nada importado para zerar.');
+        });
+      },
+    });
+  }
+
   /* ---------- Aba: Contas e cadastros ---------- */
   const ICONE_CONTA = { corrente: 'banco', cartao: 'cartao', poupanca: 'cofrinho', carteira: 'nota', beneficio: 'cartao' };
   const ICONE_ENTIDADE = { casa: 'casa', carro: 'carro', pet: 'pet', pessoa: 'pessoa', projeto: 'pasta', caixinha: 'alvo' };
@@ -1500,6 +1550,7 @@
             ${temExemplo
               ? '<button type="button" class="hc-btn" data-acao="exemplo-remover">Remover dados de exemplo</button>'
               : '<button type="button" class="hc-btn" data-acao="exemplo-carregar">Carregar dados de exemplo</button>'}
+            <button type="button" class="hc-btn hc-btn-danger" data-acao="desfazer-importacoes">${ui.icone('lixo', 'w-3.5 h-3.5')} Zerar importações do banco</button>
             <button type="button" class="hc-btn hc-btn-danger" data-acao="apagar-tudo">${ui.icone('lixo', 'w-3.5 h-3.5')} Apagar dados financeiros</button>
           </div>
         </section>
@@ -2016,6 +2067,9 @@
         if (input) input.click();
         break;
       }
+      case 'desfazer-importacoes':
+        abrirDesfazerImportacoes();
+        break;
       case 'apagar-tudo': {
         const ok = await ui.confirmar({ titulo: 'Apagar todos os dados financeiros?', mensagem: store.slotSessao ? 'Contas, entidades e lançamentos que você vê (os seus e os do casal) serão apagados da nuvem — o que é do casal some para os dois. Exporte um backup antes se quiser guardar. Não há como desfazer.' : 'Contas, entidades e lançamentos deste navegador serão apagados. Exporte um backup antes se quiser guardar. Não há como desfazer.', rotulo: 'Apagar tudo', perigo: true });
         if (!ok) return;
