@@ -1391,6 +1391,9 @@
       .hc-modal, .hc-modal-backdrop, .hc-row.is-novo { animation: none; }
       .hc-barra, .hc-progress > span { transition: none; }
     }
+    /* Barra do topo do login (troca de fundo / rever abertura) fica escondida;
+       o fundo continua configurável no Design Studio. */
+    #top-header { display: none !important; }
   </style>
 </head>
 <body class="min-h-dvh w-full flex flex-col justify-between relative selection:bg-hc-cyan/30 selection:text-white">
@@ -2061,7 +2064,7 @@
        ====================================================================== -->
   <footer id="bottom-footer" class="cinema-chrome relative z-20 w-full px-6 pb-4 pt-1 flex items-center justify-between text-[11px] text-white/40 select-none">
     <span class="font-brand tracking-[0.18em] text-[10px] text-white/50">HOME CENTER</span>
-    <span>Protótipo Visual · Login &amp; Entrada</span>
+    <span>Gestão da casa e do casal</span>
   </footer>
 
   <!-- ======================================================================
