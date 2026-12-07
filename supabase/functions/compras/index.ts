@@ -102,7 +102,9 @@ const numeroBr = (s: string | undefined) => {
 /** Só sites oficiais da SEFAZ (gov.br) — o link vem de um QR Code, então não confiamos em qualquer endereço. */
 function urlPermitida(texto: string) {
   try {
-    const u = new URL(texto);
+    // Alguns QR Codes trazem o endereço sem "http://" (ex.: Ceará)
+    const t = String(texto || '').trim();
+    const u = new URL(/^https?:\/\//i.test(t) ? t : `http://${t}`);
     if (!['http:', 'https:'].includes(u.protocol)) return null;
     if (!/(^|\.)gov\.br$/i.test(u.hostname)) return null;
     return u;
@@ -166,10 +168,47 @@ function lerLayoutPadrao(html: string) {
   };
 }
 
+/**
+ * Ceará: a página do QR (ShowNFCe.html) é montada no navegador; os dados vêm de uma
+ * chamada da própria SEFAZ-CE que já devolve o HTML da nota (mesmo layout padrão).
+ */
+async function notaCeara(url: URL) {
+  const p = decodeURIComponent(url.searchParams.get('p') || '').split('|');
+  if (!/^\d{44}$/.test(p[0] || '')) return null;
+  let corpo: Record<string, string>;
+  let rota: string;
+  if (p[1] === '3') {
+    corpo = { chave_acesso: p[0], versao_qrcode: p[1], tipo_ambiente: p[2] };
+    rota = 'qrcodev3';
+  } else if (p[0].substring(34, 35) === '9') { // emitida em contingência
+    corpo = { chave_acesso: p[0], versao_qrcode: p[1], tipo_ambiente: p[2], dia_data_emissao: p[3], valor_total_nfce: p[4], digVal: p[5], identificador_csc: p[6], codigo_hash: p[7] };
+    rota = 'qrcodev2';
+  } else {
+    corpo = { chave_acesso: p[0], versao_qrcode: p[1], tipo_ambiente: p[2], identificador_csc: p[3], codigo_hash: p[4] };
+    rota = 'qrcodev2';
+  }
+  const host = p[2] === '2' ? 'nfceh.sefaz.ce.gov.br' : 'nfce.sefaz.ce.gov.br';
+  const r = await fetch(`http://${host}/nfce/api/notasFiscal/${rota}/`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json;charset=UTF-8', 'Accept': 'application/json', 'User-Agent': 'Mozilla/5.0 (Linux; Android 14) Chrome/124 Mobile' },
+    body: JSON.stringify(corpo),
+    signal: AbortSignal.timeout(20000),
+  });
+  const d = await r.json().catch(() => ({}));
+  if (d?.erro) throw new Error(`SEFAZ-CE: ${limparHtml(String(d.erro))}`);
+  return typeof d?.xml === 'string' && d.xml ? d.xml : null;
+}
+
 async function lerNota(link: string) {
   let url = urlPermitida(link);
   if (!url) throw new Error('Esse QR Code não é de uma nota fiscal (o link precisa ser do site da SEFAZ, .gov.br).');
   const chave = ((/p=(\d{44})/.exec(link) || /chNFe=(\d{44})/i.exec(link) || [])[1]) || null;
+
+  if (/(^|\.)sefaz\.ce\.gov\.br$/i.test(url.hostname) && /ShowNFCe/i.test(url.pathname)) {
+    const html = await notaCeara(url);
+    const exata = html ? lerLayoutPadrao(html) : null;
+    if (exata) return { ...exata, chave, url: url.toString(), leitura: 'site' };
+  }
 
   let { html, url: final } = await baixarPagina(url);
   // Alguns estados mostram a nota dentro de um quadro (iframe) de outro site da SEFAZ
@@ -181,14 +220,14 @@ async function lerNota(link: string) {
   }
 
   const exata = lerLayoutPadrao(html);
-  if (exata) return { ...exata, chave, url: link, leitura: 'site' };
+  if (exata) return { ...exata, chave, url: url.toString(), leitura: 'site' };
 
   const texto = limparHtml(html.replace(/<(script|style)[\s\S]*?<\/\1>/gi, ' ')).slice(0, 60000);
   if (texto.length < 200 || /captcha/i.test(texto)) {
     throw new Error('O site da SEFAZ do seu estado não mostrou os itens para o servidor (pode pedir captcha). Tente de novo mais tarde.');
   }
   const lido = await perguntarGemini(PROMPT_NOTA, texto);
-  return { ...lido, chave, url: link, leitura: 'ia' };
+  return { ...lido, chave, url: url.toString(), leitura: 'ia' };
 }
 
 /* ---------------------------------------------------------------- Rotas -- */
