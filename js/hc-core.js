@@ -503,6 +503,8 @@
         tipo,
         valor: Math.abs(Math.round(Number(t.valor) || 0)),
         data: util.validaISO(t.data) ? t.data : util.hoje(),
+        // Cartão: "data" é o mês da fatura (vencimento); aqui fica a data real da compra
+        dataCompra: util.validaISO(t.dataCompra) && t.dataCompra !== t.data ? t.dataCompra : null,
         descricao: String(t.descricao || '').trim().slice(0, 140),
         categoria: tipo === 'transferencia' ? null : (t.categoria || (tipo === 'receita' ? 'outras_receitas' : 'outros')),
         contaId: t.contaId || null,

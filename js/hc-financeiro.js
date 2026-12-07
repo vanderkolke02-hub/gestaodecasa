@@ -529,7 +529,11 @@
       candidatos.forEach((c) => {
         if (usados.has(c.t.id) || c.v !== l.valor) return;
         if (c.t.importRef && l.ref && c.t.importRef !== l.ref) return; // já casado com outra linha de extrato
-        const dias = Math.abs(util.diffDias(c.t.data, l.data));
+        // Fatura: compara pela data da compra (a "data" é o mês da fatura)
+        const dias = Math.min(
+          Math.abs(util.diffDias(c.t.dataCompra || c.t.data, l.dataCompra || l.data)),
+          Math.abs(util.diffDias(c.t.data, l.data)),
+        );
         if (dias > JANELA_DIAS) return;
         pares.push({ i, c, pontos: dias - similaridade(pl, c.palavras) * 3 + (c.t.status === 'pendente' ? 0 : 0.5) });
       });
@@ -541,7 +545,7 @@
       par[p.i] = p.c;
     });
 
-    const datas = linhas.map((l) => l.data).sort();
+    const datas = linhas.map((l) => l.dataCompra || l.data).concat(linhas.map((l) => l.data)).sort();
     const inicio = datas[0];
     const fim = datas[datas.length - 1];
     const encontrados = [];
@@ -732,12 +736,19 @@
     }
     if (data && data.erro) throw new Error(data.erro);
     const ocorrencias = {};
+    // Fatura: cada compra conta no mês do vencimento; a data da compra fica em dataCompra
+    const vencimento = tipo === 'fatura' && data && util.validaISO(data.vencimento) ? data.vencimento : null;
     const linhas = ((data && data.lancamentos) || []).map((l) => {
       const valor = Math.round(Number(l.valor) * 100);
       const descricao = String(l.descricao || 'Sem descrição');
       const base = `${l.data}|${valor}|${util.chaveDescricao(descricao)}`;
       ocorrencias[base] = (ocorrencias[base] || 0) + 1;
-      return { data: l.data, descricao, valor, ref: `pdf:${base}#${ocorrencias[base]}` };
+      const linha = { data: l.data, descricao, valor, ref: `pdf:${base}#${ocorrencias[base]}` };
+      if (vencimento && util.validaISO(l.data) && l.data !== vencimento) {
+        linha.dataCompra = l.data;
+        linha.data = vencimento;
+      }
+      return linha;
     }).filter((l) => util.validaISO(l.data) && l.valor);
     const total = Number(data && data.total);
     return { formato: 'pdf', linhas, total: Number.isFinite(total) && total > 0 ? Math.round(total * 100) : null };
@@ -804,11 +815,15 @@
     let nNovos = 0;
     store.emLote(() => {
       c.resultado.encontrados.forEach((e) => {
-        if (e.jaConciliado) return;
         const t = store.transacao(e.t.id);
         if (!t) return;
-        store.salvarTransacao(Object.assign({}, t, { status: 'conciliado', importRef: t.importRef || e.linha.ref || null }));
-        nConciliados += 1;
+        // Fatura: a compra passa a contar no mês da fatura (a data real da compra fica guardada)
+        const mudaMes = e.linha.dataCompra && t.data !== e.linha.data
+          ? { data: e.linha.data, dataCompra: t.dataCompra || e.linha.dataCompra }
+          : null;
+        if (e.jaConciliado && !mudaMes) return;
+        store.salvarTransacao(Object.assign({}, t, { status: 'conciliado', importRef: t.importRef || e.linha.ref || null }, mudaMes || {}));
+        if (!e.jaConciliado) nConciliados += 1;
       });
       c.resultado.novos.forEach((n) => {
         if (!c.selecionados.has(n.i)) return;
@@ -827,7 +842,7 @@
         const categoria = c.categorias[n.i] || store.sugerirCategoria(l.descricao, tipo);
         const ent = store.sugerirEntidade(categoria, escopo);
         store.salvarTransacao({
-          tipo, valor: Math.abs(l.valor), data: l.data, descricao: l.descricao, categoria,
+          tipo, valor: Math.abs(l.valor), data: l.data, dataCompra: l.dataCompra || null, descricao: l.descricao, categoria,
           contaId: c.contaId, entidadeId: ent ? ent.id : null, escopo, autor: ctx.perfil,
           status: 'conciliado', origem: 'importacao', importRef: l.ref || null,
         });
@@ -1086,6 +1101,7 @@
     const pendente = t.status === 'pendente';
     const rotuloStatus = pendente ? 'Pendente' : 'Conciliado';
     const qtdDocs = store.documentosDaTransacao(t.id).filter((d) => store.podeVer(d.escopo, ctx.perfil)).length;
+    const compra = t.dataCompra ? ` · compra ${util.fmtData(t.dataCompra)}` : '';
     const clipe = qtdDocs ? ` · <span class="hc-accent-text" title="${plural(qtdDocs, 'comprovante no Cofre', 'comprovantes no Cofre')}">${ui.icone('clipe', 'w-3 h-3 inline -mt-0.5')}${qtdDocs > 1 ? qtdDocs : ''}</span>` : '';
     return `
       <div class="hc-row${estado.destaque === t.id ? ' is-novo' : ''}">
@@ -1093,7 +1109,7 @@
           <span class="hc-row-ico is-${t.tipo}">${ui.icone(icone)}</span>
           <span class="min-w-0 flex-1">
             <span class="block text-[13.5px] font-medium text-white truncate">${esc(t.descricao || store.nomeCategoria(t.categoria))}</span>
-            <span class="block text-[11px] text-white/50 truncate">${esc(meta)}${ent ? ` · <span class="text-white/65">${esc(ent.nome)}</span>` : ''}${clipe}</span>
+            <span class="block text-[11px] text-white/50 truncate">${esc(meta)}${ent ? ` · <span class="text-white/65">${esc(ent.nome)}</span>` : ''}${compra}${clipe}</span>
           </span>
           <span class="hidden md:inline-flex shrink-0">${htmlEscopo(t.escopo)}</span>
           <span class="text-[13.5px] text-right shrink-0 pl-1">${htmlValor(t)}</span>
