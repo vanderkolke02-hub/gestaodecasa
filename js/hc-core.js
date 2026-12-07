@@ -53,6 +53,33 @@
     return Math.round((Date.UTC(y1, m1 - 1, d1) - Date.UTC(y2, m2 - 1, d2)) / 86400000);
   };
   util.mesDe = (iso) => String(iso).slice(0, 7);
+
+  /** Feriados nacionais do ano (fixos + Sexta-feira Santa), em AAAA-MM-DD. */
+  util.feriadosNacionais = (ano) => {
+    // Páscoa (algoritmo de Meeus/Jones/Butcher)
+    const a = ano % 19, b = Math.floor(ano / 100), c = ano % 100, d = Math.floor(b / 4), e = b % 4;
+    const f = Math.floor((b + 8) / 25), g = Math.floor((b - f + 1) / 3), h = (19 * a + b - d - g + 15) % 30;
+    const i = Math.floor(c / 4), k = c % 4, l = (32 + 2 * e + 2 * i - h - k) % 7, m = Math.floor((a + 11 * h + 22 * l) / 451);
+    const mes = Math.floor((h + l - 7 * m + 114) / 31), dia = ((h + l - 7 * m + 114) % 31) + 1;
+    const pascoa = `${ano}-${pad(mes)}-${pad(dia)}`;
+    return ['01-01', '04-21', '05-01', '09-07', '10-12', '11-02', '11-15', '11-20', '12-25']
+      .map((md) => `${ano}-${md}`)
+      .concat(util.addDias(pascoa, -2)); // Sexta-feira Santa
+  };
+  /** Dias úteis do mês (seg–sex, ou seg–sáb), sem os feriados nacionais. */
+  util.diasUteis = (mes, comSabado) => {
+    const [y, m] = mes.split('-').map(Number);
+    const feriados = new Set(util.feriadosNacionais(y));
+    const total = new Date(y, m, 0).getDate();
+    let n = 0;
+    for (let dia = 1; dia <= total; dia += 1) {
+      const sem = new Date(y, m - 1, dia).getDay();
+      if (sem === 0 || (sem === 6 && !comSabado)) continue;
+      if (feriados.has(`${mes}-${pad(dia)}`)) continue;
+      n += 1;
+    }
+    return n;
+  };
   util.mesAtual = () => util.hoje().slice(0, 7);
   util.addMeses = (mes, n) => {
     const [y, m] = mes.split('-').map(Number);
@@ -171,6 +198,7 @@
       { id: 'renda_extra', nome: 'Renda extra' },
       { id: 'rendimentos', nome: 'Rendimentos' },
       { id: 'reembolso', nome: 'Reembolsos e estornos' },
+      { id: 'beneficios', nome: 'Vale e benefícios' },
       { id: 'outras_receitas', nome: 'Outras entradas' },
     ],
   };
@@ -472,11 +500,68 @@
         dono: ESCOPOS.includes(c.dono) ? c.dono : 'casal',
         saldoInicial: Math.round(Number(c.saldoInicial) || 0),
       };
+      // Vale: recarga automática todo mês (valor fixo ou por dia útil)
+      const r = c.recarga;
+      if (limpo.tipo === 'beneficio' && r && ['fixo', 'diario'].includes(r.modo) && Number(r.valor) > 0) {
+        limpo.recarga = {
+          modo: r.modo,
+          valor: Math.round(Number(r.valor)),
+          dia: Math.min(28, Math.max(1, Math.round(Number(r.dia) || 1))),
+          sabado: r.modo === 'diario' && Boolean(r.sabado),
+          ultimoMes: /^\d{4}-\d{2}$/.test(r.ultimoMes || '') ? r.ultimoMes : null,
+        };
+      }
       if (c.exemplo) limpo.exemplo = true;
       upsert(D().contas, limpo);
       anotarTodosNomesConta(); // renomeou ou mudou o dono: atualiza o nome guardado nas compras do casal
       mudou();
       return limpo;
+    },
+    /** Quanto o vale recebe num mês: { valor, dias } (dias só no modo diário). */
+    valorRecarga(conta, mes) {
+      const r = conta && conta.recarga;
+      if (!r) return null;
+      if (r.modo === 'fixo') return { valor: r.valor, dias: null };
+      const dias = util.diasUteis(mes, r.sabado);
+      return { valor: r.valor * dias, dias };
+    },
+    /**
+     * Lança a recarga dos vales do mês atual quando chega o dia do crédito.
+     * Cada mês entra uma vez só (conta.recarga.ultimoMes); apagar o lançamento não o recria.
+     * O id é fixo por conta+mês, então os dois logins não duplicam.
+     */
+    gerarRecargas() {
+      const hoje = util.hoje();
+      const mes = util.mesDe(hoje);
+      const dia = Number(hoje.slice(8, 10));
+      let n = 0;
+      let mexeu = false;
+      lote += 1;
+      try {
+        D().contas.forEach((c) => {
+          const r = c.recarga;
+          if (c.tipo !== 'beneficio' || !r || r.valor <= 0) return;
+          if (slotSessao && !podeVer(c.dono, slotSessao)) return;
+          if ((r.ultimoMes && r.ultimoMes >= mes) || dia < r.dia) return;
+          const calc = store.valorRecarga(c, mes);
+          const id = `rec_${c.id}_${mes}`;
+          if (!D().transacoes.some((t) => t.id === id)) {
+            store.salvarTransacao({
+              id, tipo: 'receita', valor: calc.valor, data: `${mes}-${pad(r.dia)}`,
+              descricao: `Recarga ${c.nome}${calc.dias ? ` (${calc.dias} dias úteis)` : ''}`,
+              categoria: 'beneficios', contaId: c.id, escopo: c.dono, autor: c.dono,
+              status: 'pendente', origem: 'recarga',
+            });
+            n += 1;
+          }
+          r.ultimoMes = mes;
+          mexeu = true;
+        });
+      } finally {
+        lote -= 1;
+      }
+      if (mexeu && !lote) mudou();
+      return n;
     },
     removerConta(id) {
       if (store.usoConta(id)) return false;

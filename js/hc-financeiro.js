@@ -1638,7 +1638,7 @@
     const destinoTravado = oculta(t.contaDestinoId);
     const opContas = (sel) => (oculta(sel) ? opcao(sel, nomeContaPrivada(t, sel === t.contaDestinoId && sel !== t.contaId), sel) : '')
       + contas.map((c) => opcao(c.id, `${c.nome} · ${nomePerfil(c.dono)}`, sel)).join('');
-    const origemTexto = { manual: 'lançamento manual', rapido: 'lançamento rápido', importacao: 'importação de extrato', nfce: 'nota fiscal (QR Code)' }[t.origem] || 'manual';
+    const origemTexto = { manual: 'lançamento manual', rapido: 'lançamento rápido', importacao: 'importação de extrato', nfce: 'nota fiscal (QR Code)', recarga: 'recarga automática do vale' }[t.origem] || 'manual';
 
     const corpo = `
       <form class="space-y-4" novalidate>
@@ -1836,6 +1836,7 @@
     const c = existente ? Object.assign({}, existente) : { nome: '', tipo: 'corrente', dono: ctx.perfil, saldoInicial: 0 };
     const uso = existente ? store.usoConta(existente.id) : 0;
     const saldoTexto = c.saldoInicial ? `${c.saldoInicial < 0 ? '-' : ''}${util.centavosParaTexto(Math.abs(c.saldoInicial))}` : '';
+    const rec = Object.assign({ modo: 'nao', valor: 0, dia: 1, sabado: false, ultimoMes: null }, c.recarga || {});
     const corpo = `
       <form class="space-y-4" novalidate>
         <label class="block">
@@ -1855,6 +1856,29 @@
           <input class="hc-field" name="saldo" inputmode="decimal" autocomplete="off" placeholder="0,00" value="${esc(saldoTexto)}">
           <span class="block text-[11px] text-white/45 mt-1.5">Saldo no dia em que você começou a usar o Home Center. Para cartão, deixe 0 (ou informe a fatura em aberto como negativo).</span>
         </label>
+        <fieldset class="space-y-3 p-3.5 rounded-2xl bg-white/[0.03] border border-white/[0.08]" data-so-vale>
+          <legend class="hc-label px-1">Recarga mensal do vale</legend>
+          ${ui.segmentado({ nome: 'recModo', valor: rec.modo, cheio: true, rotulo: 'Recarga mensal', opcoes: [['nao', 'Não lançar'], ['fixo', 'Valor fixo'], ['diario', 'Por dia útil']] })}
+          <div class="grid grid-cols-2 gap-3" data-rec-campos>
+            <label class="block">
+              <span class="hc-label" data-rec-rotulo>${rec.modo === 'diario' ? 'Valor por dia (R$)' : 'Valor por mês (R$)'}</span>
+              <input class="hc-field" name="recValor" inputmode="decimal" autocomplete="off" placeholder="0,00" value="${rec.valor ? util.centavosParaTexto(rec.valor) : ''}">
+            </label>
+            <label class="block">
+              <span class="hc-label">Dia do crédito</span>
+              <input class="hc-field" name="recDia" type="number" min="1" max="28" inputmode="numeric" value="${esc(rec.dia)}">
+            </label>
+            <label class="col-span-2 block" data-rec-diario>
+              <span class="hc-label">Dias que contam</span>
+              <select class="hc-field" name="recSabado">${opcao('0', 'Segunda a sexta', rec.sabado ? '1' : '0')}${opcao('1', 'Segunda a sábado', rec.sabado ? '1' : '0')}</select>
+            </label>
+            <label class="col-span-2 flex items-start gap-2 text-[12.5px] text-white/80 cursor-pointer" data-rec-agora>
+              <input type="checkbox" class="hc-check mt-0.5" name="recAgora">
+              <span>Lançar já a recarga de ${esc(util.nomeMes(util.mesAtual()))} <span class="text-white/45">(deixe desmarcado se ela já está no saldo inicial)</span></span>
+            </label>
+          </div>
+          <p class="text-[11px] text-white/55 leading-relaxed" data-rec-previa></p>
+        </fieldset>
         <p class="text-xs text-rose-300 hidden" data-erro role="alert"></p>
         <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
           <div>${existente ? `<button type="button" class="hc-btn hc-btn-danger" data-excluir>${ui.icone('lixo', 'w-3.5 h-3.5')} Excluir</button>` : ''}</div>
@@ -1874,6 +1898,38 @@
         const form = painel.querySelector('form');
         ui.ligarSegmentados(form);
         form.querySelector('[data-cancelar]').addEventListener('click', fechar);
+        const campo = (n) => form.elements.namedItem(n);
+        const mesAtual = util.mesAtual();
+        const diaHoje = Number(util.hoje().slice(8, 10));
+        const lerRecarga = () => ({
+          modo: campo('recModo').value,
+          valor: util.lerValor(campo('recValor').value) || 0,
+          dia: Math.min(28, Math.max(1, Number(campo('recDia').value) || 1)),
+          sabado: campo('recSabado').value === '1',
+        });
+        const atualizarVale = () => {
+          const ehVale = campo('tipo').value === 'beneficio';
+          form.querySelector('[data-so-vale]').classList.toggle('hidden', !ehVale);
+          const r = lerRecarga();
+          form.querySelector('[data-rec-campos]').classList.toggle('hidden', r.modo === 'nao');
+          form.querySelector('[data-rec-diario]').classList.toggle('hidden', r.modo !== 'diario');
+          form.querySelector('[data-rec-rotulo]').textContent = r.modo === 'diario' ? 'Valor por dia (R$)' : 'Valor por mês (R$)';
+          // Só pergunta se já passou o dia do crédito e este mês ainda não foi lançado
+          const jaLancado = rec.ultimoMes && rec.ultimoMes >= mesAtual;
+          form.querySelector('[data-rec-agora]').classList.toggle('hidden', jaLancado || diaHoje < r.dia);
+          const previa = form.querySelector('[data-rec-previa]');
+          if (r.modo === 'nao' || !r.valor) { previa.textContent = r.modo === 'nao' ? 'Sem recarga automática: lance os créditos à mão ou pela conciliação.' : ''; return; }
+          const linhas = [0, 1].map((k) => {
+            const mes = util.addMeses(mesAtual, k);
+            if (r.modo === 'fixo') return `${util.nomeMes(mes)}: ${brl(r.valor)}`;
+            const dias = util.diasUteis(mes, r.sabado);
+            return `${util.nomeMes(mes)}: ${dias} dias úteis × ${brl(r.valor)} = ${brl(dias * r.valor)}`;
+          });
+          previa.innerHTML = `${linhas.map(esc).join('<br>')}<br><span class="text-white/40">Entra sozinha no dia ${r.dia} de cada mês${r.modo === 'diario' ? ', já sem os feriados nacionais' : ''}.</span>`;
+        };
+        form.addEventListener('change', atualizarVale);
+        form.addEventListener('input', (ev) => { if (['recValor', 'recDia'].includes(ev.target.name)) atualizarVale(); });
+        atualizarVale();
         const btnExcluir = form.querySelector('[data-excluir]');
         if (btnExcluir) {
           btnExcluir.addEventListener('click', async () => {
@@ -1896,16 +1952,33 @@
             form.elements.namedItem('nome').focus();
             return;
           }
+          const r = lerRecarga();
+          let recarga = null;
+          if (campo('tipo').value === 'beneficio' && r.modo !== 'nao') {
+            if (!r.valor) {
+              const erro = form.querySelector('[data-erro]');
+              erro.textContent = 'Informe o valor da recarga (ou escolha "Não lançar").';
+              erro.classList.remove('hidden');
+              campo('recValor').focus();
+              return;
+            }
+            // Mês já resolvido: o que já foi lançado, ou o atual se o dia passou e não pediu para lançar
+            let ultimoMes = rec.ultimoMes && rec.ultimoMes >= mesAtual ? rec.ultimoMes : null;
+            if (!ultimoMes && diaHoje >= r.dia && !campo('recAgora').checked) ultimoMes = mesAtual;
+            recarga = Object.assign({}, r, { ultimoMes });
+          }
           const salva = store.salvarConta(Object.assign({}, existente || {}, {
             nome,
             tipo: form.elements.namedItem('tipo').value,
             dono: form.elements.namedItem('dono').value,
             saldoInicial: util.lerValor(form.elements.namedItem('saldo').value) || 0,
+            recarga,
           }));
+          const novas = store.gerarRecargas();
           if (!existente) estado.ultimaConta[ctx.perfil] = salva.id;
           fechar();
           render(false);
-          ctx.toast(existente ? 'Conta atualizada.' : `Conta "${salva.nome}" criada.`);
+          ctx.toast(`${existente ? 'Conta atualizada.' : `Conta "${salva.nome}" criada.`}${novas ? ` Recarga de ${util.nomeMes(mesAtual)} lançada.` : ''}`);
         });
       },
     });

@@ -3650,6 +3650,9 @@
           return;
         }
 
+        // Recarga automática dos vales (só grava quando chega o dia do crédito)
+        if (temDados() && window.HC.store.gerarRecargas) window.HC.store.gerarRecargas();
+
         // Módulos já construídos de verdade
         if (currentModule === 'financeiro' && temDados() && window.HC.financeiro) {
           window.HC.financeiro.montar(criarContextoModulo());
