@@ -3600,6 +3600,7 @@
 
       function renderModule(moduleKey) {
         currentModule = MODULE_META[moduleKey] ? moduleKey : 'home';
+        try { localStorage.setItem('home_center_ultimo_modulo', currentModule); } catch (err) { /* ok */ }
         const meta = MODULE_META[currentModule];
         topbarTitle.textContent = meta.title;
         topbarSubtitle.textContent = meta.subtitle;
@@ -4518,6 +4519,7 @@
       const rememberInput = document.getElementById('remember');
       const passwordWrap = passwordInput.closest('.stagger-item');
       const CHAVE_NAO_LEMBRAR = 'home_center_nao_lembrar';
+      const CHAVE_SESSAO_ABERTA = 'home_center_sessao_aberta'; // vive só enquanto a aba/navegador está aberto
       let sessaoEmail = null; // sessão já aberta neste aparelho
 
       const escH = (v) => String(v == null ? '' : v).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -4567,6 +4569,7 @@
           try {
             if (rememberInput.checked) localStorage.removeItem(CHAVE_NAO_LEMBRAR);
             else localStorage.setItem(CHAVE_NAO_LEMBRAR, '1');
+            sessionStorage.setItem(CHAVE_SESSAO_ABERTA, '1');
           } catch (err) { /* sem localStorage */ }
           botaoEntrarOcupado(false);
           await seguirParaFamilia(loginCard);
@@ -4955,17 +4958,41 @@
         btnForgot.addEventListener('click', () => mostrarCloud('recuperar'));
         n.aoRecuperarSenha(() => mostrarCloud('nova-senha'));
 
-        // "Lembrar de mim" desmarcado no último login → encerra a sessão ao abrir de novo
+        // Já logado neste aparelho → volta direto para o app (na última tela usada).
+        // "Lembrar de mim" desmarcado → a sessão vale só até fechar o navegador.
         let naoLembrar = false;
-        try { naoLembrar = localStorage.getItem(CHAVE_NAO_LEMBRAR) === '1'; } catch (err) { /* ok */ }
+        let sessaoAberta = false;
+        let ultimoModulo = 'home';
+        try {
+          naoLembrar = localStorage.getItem(CHAVE_NAO_LEMBRAR) === '1';
+          sessaoAberta = sessionStorage.getItem(CHAVE_SESSAO_ABERTA) === '1';
+          ultimoModulo = localStorage.getItem('home_center_ultimo_modulo') || 'home';
+        } catch (err) { /* ok */ }
+        const recuperando = location.hash.includes('type=recovery');
+        let temToken = false;
+        try { temToken = Object.keys(localStorage).some((k) => /^sb-.+-auth-token$/.test(k)); } catch (err) { /* ok */ }
+        // Evita piscar o login enquanto confere a sessão
+        if (temToken && !recuperando) authStage.style.visibility = 'hidden';
+        const mostrarLogin = () => { authStage.style.visibility = ''; };
         n.usuarioAtual().then(async (u) => {
-          if (!u) return;
-          if (naoLembrar && !location.hash.includes('type=recovery')) {
+          if (!u || recuperando) { mostrarLogin(); return; }
+          if (naoLembrar && !sessaoAberta) {
             await n.sair().catch(() => {});
+            mostrarLogin();
             return;
           }
           aplicarSessaoNoLogin(u.email);
-        }).catch(() => {});
+          try {
+            if (await n.abrirFamilia() !== 'ok') { mostrarLogin(); return; }
+            try { sessionStorage.setItem(CHAVE_SESSAO_ABERTA, '1'); } catch (err) { /* ok */ }
+            prepararBoasVindas();
+            enterAppShell(null, ultimoModulo);
+            mostrarLogin();
+          } catch (err) {
+            mostrarLogin();
+            showToast(err.message || 'Não consegui abrir seus dados agora.');
+          }
+        }).catch(mostrarLogin);
 
         // O outro membro lançou algo → atualiza a tela (sem atrapalhar quem está digitando)
         n.aoMudancaRemota(() => {
