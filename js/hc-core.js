@@ -119,6 +119,32 @@
   util.brl = (centavos) => fmtMoeda.format((Number(centavos) || 0) / 100);
   util.centavosParaTexto = (c) => ((Number(c) || 0) / 100).toFixed(2).replace('.', ',');
 
+  /* Campos de dinheiro (data-dinheiro): digita só os números e os centavos se ajeitam
+     sozinhos — 2 → 0,02 · 28 → 0,28 · 2818 → 28,18 · 450000 → 4.500,00. "-" deixa negativo. */
+  const fmtCampo = new Intl.NumberFormat('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  util.mascaraDinheiro = (el, colado) => {
+    const negativo = el.value.includes('-');
+    let centavos;
+    if (colado) centavos = Math.abs(util.lerValor(el.value) || 0);
+    else {
+      const digitos = el.value.replace(/\D/g, '').replace(/^0+/, '').slice(0, 13);
+      centavos = digitos ? Number(digitos) : 0;
+    }
+    el.value = centavos ? `${negativo ? '-' : ''}${fmtCampo.format(centavos / 100)}` : (negativo ? '-' : '');
+    try { el.setSelectionRange(el.value.length, el.value.length); } catch (e) { /* alguns tipos não deixam */ }
+  };
+  if (typeof document !== 'undefined') {
+    document.addEventListener('input', (ev) => {
+      const el = ev.target;
+      if (el && el.matches && el.matches('input[data-dinheiro]')) util.mascaraDinheiro(el, ev.inputType === 'insertFromPaste' || ev.inputType === 'insertFromDrop');
+    }, true);
+    // Valores que já vêm preenchidos (ex.: 4500,00) ganham o ponto do milhar ao focar
+    document.addEventListener('focusin', (ev) => {
+      const el = ev.target;
+      if (el && el.matches && el.matches('input[data-dinheiro]') && el.value) util.mascaraDinheiro(el, true);
+    });
+  }
+
   /** Lê "1.234,56", "1234.56", "-45,90", "R$ 45", "45,90 D", "(45,90)" → centavos (inteiro) ou null. */
   util.lerValor = (texto) => {
     if (texto == null) return null;

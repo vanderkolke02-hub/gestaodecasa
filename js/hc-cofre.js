@@ -444,7 +444,7 @@
           </label>
           <label class="block">
             <span class="hc-label">Valor (R$, opcional)</span>
-            <input class="hc-field" name="valor" inputmode="decimal" autocomplete="off" placeholder="Prêmio, preço do produto…" value="${d.valor ? util.centavosParaTexto(d.valor) : ''}">
+            <input class="hc-field" name="valor" inputmode="numeric" data-dinheiro autocomplete="off" placeholder="Prêmio, preço do produto…" value="${d.valor ? util.centavosParaTexto(d.valor) : ''}">
           </label>
         </div>
         <div>

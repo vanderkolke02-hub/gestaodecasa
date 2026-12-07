@@ -1634,7 +1634,7 @@
           <form id="fin-meta-form" class="flex items-end gap-2 mt-4">
             <label class="flex-1">
               <span class="hc-label">Limite de saídas por mês (R$)</span>
-              <input name="meta" class="hc-field" inputmode="decimal" autocomplete="off" placeholder="Ex.: 4.500,00" value="${meta ? util.centavosParaTexto(meta) : ''}">
+              <input name="meta" class="hc-field" inputmode="numeric" data-dinheiro autocomplete="off" placeholder="Ex.: 4.500,00" value="${meta ? util.centavosParaTexto(meta) : ''}">
             </label>
             <button type="submit" class="hc-btn hc-btn-accent !py-2.5">Salvar</button>
           </form>
@@ -1699,7 +1699,7 @@
         <div class="grid grid-cols-2 gap-3">
           <label class="block">
             <span class="hc-label">Valor (R$)</span>
-            <input class="hc-field !text-base font-semibold" name="valor" inputmode="decimal" autocomplete="off" placeholder="0,00" value="${t.valor ? util.centavosParaTexto(t.valor) : ''}" data-foco>
+            <input class="hc-field !text-base font-semibold" name="valor" inputmode="numeric" data-dinheiro autocomplete="off" placeholder="0,00" value="${t.valor ? util.centavosParaTexto(t.valor) : ''}" data-foco>
           </label>
           <label class="block">
             <span class="hc-label">Data</span>
@@ -2018,7 +2018,7 @@
         </div>
         <label class="block">
           <span class="hc-label">Saldo inicial (R$)</span>
-          <input class="hc-field" name="saldo" inputmode="decimal" autocomplete="off" placeholder="0,00" value="${esc(saldoTexto)}">
+          <input class="hc-field" name="saldo" inputmode="numeric" data-dinheiro autocomplete="off" placeholder="0,00" value="${esc(saldoTexto)}">
           <span class="block text-[11px] text-white/45 mt-1.5">Saldo no dia em que você começou a usar o Home Center. Para cartão, deixe 0 (ou informe a fatura em aberto como negativo).</span>
         </label>
         <fieldset class="space-y-3 p-3.5 rounded-2xl bg-white/[0.03] border border-white/[0.08]" data-so-vale>
@@ -2027,11 +2027,11 @@
           <div class="grid grid-cols-2 gap-3" data-rec-campos>
             <label class="col-span-2 block" data-rec-fixo>
               <span class="hc-label">Parte fixa por mês (R$)</span>
-              <input class="hc-field" name="recFixo" inputmode="decimal" autocomplete="off" placeholder="0,00" value="${rec.fixo ? util.centavosParaTexto(rec.fixo) : ''}">
+              <input class="hc-field" name="recFixo" inputmode="numeric" data-dinheiro autocomplete="off" placeholder="0,00" value="${rec.fixo ? util.centavosParaTexto(rec.fixo) : ''}">
             </label>
             <label class="block">
               <span class="hc-label" data-rec-rotulo>${rec.modo === 'fixo' ? 'Valor por mês (R$)' : 'Valor por dia (R$)'}</span>
-              <input class="hc-field" name="recValor" inputmode="decimal" autocomplete="off" placeholder="0,00" value="${rec.valor ? util.centavosParaTexto(rec.valor) : ''}">
+              <input class="hc-field" name="recValor" inputmode="numeric" data-dinheiro autocomplete="off" placeholder="0,00" value="${rec.valor ? util.centavosParaTexto(rec.valor) : ''}">
             </label>
             <label class="block">
               <span class="hc-label">Dia do crédito</span>
