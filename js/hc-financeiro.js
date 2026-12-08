@@ -2199,7 +2199,11 @@
       </button>`;
     };
     const escolhido = o.cartoes.find((c) => c.id === o.sel);
-    const [vInt, vCent] = valorPartes(o.fatura(escolhido ? [escolhido.id] : o.cartoes.map((c) => c.id)));
+    const idsBolso = escolhido ? [escolhido.id] : o.cartoes.map((c) => c.id);
+    const totalBolso = o.fatura(idsBolso);
+    // No pessoal com cartão do casal: em destaque a sua parte; o total da fatura fica pequeno embaixo
+    const parteBolso = o.parte ? o.parte(idsBolso) : null;
+    const [vInt, vCent] = valorPartes(parteBolso !== null ? parteBolso : totalBolso);
     const dica = dicaDaCarteira(o.aberta, o.sel);
     return `
         <div class="hc-cw-palco${o.aberta ? ' is-aberta' : ''}" data-carteira>
@@ -2216,7 +2220,9 @@
                 <span class="hc-cw-saldo">
                   <span class="hc-cw-rotulo block">${esc(escolhido ? escolhido.nome : `Todos os cartões · ${plural(o.cartoes.length, 'cartão', 'cartões')}`)}</span>
                   <span class="hc-cw-valor block hc-money">${esc(vInt)}<small>${esc(vCent)}</small></span>
-                  <span class="hc-cw-sub block">Fatura de ${esc(nomeMesCurto(o.mes))}${o.parte ? ` · <b style="color:var(--hc-accent)">sua parte <span class="hc-money">${brl(o.parte(escolhido ? [escolhido.id] : o.cartoes.map((c) => c.id)))}</span></b>` : ''}</span>
+                  <span class="hc-cw-sub block">${parteBolso !== null
+                    ? `Sua parte · fatura total de ${esc(nomeMesCurto(o.mes))} <b class="hc-money text-white/80">${brl(totalBolso)}</b>`
+                    : `Fatura de ${esc(nomeMesCurto(o.mes))}`}</span>
                 </span>
               </button>
             </div>
