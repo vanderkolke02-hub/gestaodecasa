@@ -25,9 +25,9 @@
 
   const ABAS = [
     { id: 'geral', nome: 'Visão geral' },
-    { id: 'lancamentos', nome: 'Lançamentos' },
-    { id: 'categorias', nome: 'Por categoria' },
     { id: 'cartoes', nome: 'Cartões' },
+    { id: 'categorias', nome: 'Por categoria' },
+    { id: 'lancamentos', nome: 'Lançamentos' },
     { id: 'cadastros', nome: 'Contas e cadastros' },
   ];
 
