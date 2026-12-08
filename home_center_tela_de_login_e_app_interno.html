@@ -1355,7 +1355,7 @@
     .hc-cw.is-aberta .hc-cw-titulo { opacity: .25; transform: translateY(-4px); }
     .hc-cw-clip { position: absolute; inset: 4px; border-radius: 34px; z-index: 3; pointer-events: none;
       clip-path: inset(0 0 0 0 round 34px); transition: clip-path .55s cubic-bezier(.22,1,.36,1); }
-    .hc-cw.is-aberta .hc-cw-clip { clip-path: inset(-200px -220px 0 -220px round 0 0 34px 34px); }
+    .hc-cw.is-aberta .hc-cw-clip { clip-path: inset(-1000px -1000px -1000px -1000px round 0); }
     .hc-cw-fenda { position: absolute; left: 10px; right: 10px; top: 34px; bottom: 14px; }
     .hc-cw-cartao {
       position: absolute; left: 2px; right: 2px; top: var(--top); height: 186px; border-radius: 18px; padding: 13px 18px;
@@ -1407,13 +1407,6 @@
     .hc-cw-rodape { margin-top: 16px; display: flex; align-items: center; gap: 10px; font-size: 12.5px; font-weight: 500; color: rgba(255,255,255,.55); }
     .hc-cw-ponto { width: 6px; height: 6px; border-radius: 50%; background: #b52a2a; box-shadow: 0 0 6px rgba(190,40,40,.7); flex-shrink: 0; }
     @media (prefers-reduced-motion: reduce) { .hc-cw-palco, .hc-cw-cartao, .hc-cw-clip { transition: none; } }
-    /* Celular: leque mais fechado para caber na tela */
-    @media (max-width: 520px) {
-      .hc-cw-cartao { transform-origin: 50% 180%; }
-      .hc-cw.is-aberta .hc-cw-cartao { transform: translate3d(calc(var(--fx) * .5), var(--fy), 0) rotate(calc(var(--fr) * .5)) scale(.9); }
-      .hc-cw.is-aberta .hc-cw-cartao:hover, .hc-cw.is-aberta .hc-cw-cartao.is-sel {
-        transform: translate3d(calc(var(--fx) * .6), calc(var(--fy) - 22px), 0) rotate(calc(var(--fr) * .55)) scale(.93); }
-    }
     .hc-tile { transition: border-color .15s, transform .15s; }
     .hc-tile:hover { border-color: rgba(var(--hc-accent-rgb), 0.4); }
     .hc-tile:active { transform: scale(0.98); }
@@ -2082,7 +2075,7 @@
       </header>
 
       <!-- CONTEÚDO DINÂMICO DOS MÓDULOS -->
-      <div id="module-viewport" class="flex-1 min-h-0 overflow-y-auto hc-scroll pr-1 pb-4">
+      <div id="module-viewport" class="flex-1 min-h-0 overflow-y-auto overflow-x-hidden hc-scroll pr-1 pb-4">
         <!-- Preenchido dinamicamente pelo roteador de módulos -->
       </div>
 
