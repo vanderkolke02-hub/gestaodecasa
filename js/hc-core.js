@@ -697,13 +697,6 @@
       mudou();
       return limpo;
     },
-    /* ---------- Titulares (nome completo como aparece no Pix/TED) ---------- */
-    titulares: () => Object.assign({ perfil1: '', perfil2: '' }, D().config.titulares || {}),
-    salvarTitular(perfil, nome) {
-      if (!['perfil1', 'perfil2'].includes(perfil)) return;
-      D().config.titulares = Object.assign(store.titulares(), { [perfil]: String(nome || '').trim().slice(0, 80) });
-      mudou();
-    },
     /* ---------- Feriados (da família: nacionais + locais + opcionais) ---------- */
     configFeriados: () => D().config.feriados,
     salvarFeriados(cfg) {

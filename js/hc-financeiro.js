@@ -617,60 +617,60 @@
     const b = BANCOS.find((x) => x.re.test(d));
     return b ? b.id : null;
   };
-  const PARTICULAS = new Set(['de', 'da', 'do', 'das', 'dos', 'e']);
-  const tokens = (s) => util.norm(s || '').split(/[^a-z0-9]+/).filter((w) => w && !PARTICULAS.has(w));
+  // Palavras de extrato que não são nome de pessoa
+  const NAO_E_NOME = new Set(['pix', 'enviado', 'enviada', 'recebido', 'recebida', 'transferencia', 'transf', 'ted', 'doc',
+    'pagamento', 'pagto', 'pgto', 'conta', 'corrente', 'poupanca', 'banco', 'bco', 'para', 'from', 'credito', 'debito',
+    'deposito', 'saida', 'entrada', 'instituicao', 'pagamentos', 'brasil', 'ltda', 'agencia', 'mesma', 'titularidade',
+    'cpf', 'cnpj', 'chave', 'aleatoria', 'mercado', 'pago', 'envio', 'recebimento', 'realizado', 'realizada', 'perfil', 'celular', 'email', 'qrcode', 'agendado', 'agendada', 'devolvido', 'estorno']);
+  // "Vanderkolke" = "VANDERKOLK", "Giovanna" = "GIOVANA": sem letra dobrada nem vogal no fim
+  const raizNome = (w) => w.replace(/(.)\1+/g, '$1').replace(/[aeiou]$/, '');
+  /** Palavras de nome numa descrição (tira termos de extrato, bancos e números). */
+  const nomesNaDescricao = (s) => util.norm(s || '').split(/[^a-z0-9]+/)
+    .filter((w) => w.length >= 4 && !/\d/.test(w) && !NAO_E_NOME.has(w) && !BANCOS.some((b) => b.re.test(w)))
+    .map(raizNome);
 
-  /** O nome completo aparece na descrição? Primeiro nome inteiro + 2 sobrenomes (aceita abreviado/cortado). */
-  function nomeBate(nomeCompleto, descricao) {
-    const n = tokens(nomeCompleto).filter((w) => w.length > 1);
-    if (!n.length) return false;
-    const d = tokens(descricao);
-    if (!d.includes(n[0])) return false;
-    if (n.length === 1) return true;
-    const tem = (w) => d.some((x) => x === w || (x.length >= 3 && w.startsWith(x)) || (x.length === 1 && w[0] === x));
-    return n.slice(1).filter(tem).length >= Math.min(2, n.length - 1);
-  }
-
-  /** Nomes dos titulares de uma conta (conta do casal: os dois). */
-  function titularesDaConta(conta) {
-    const t = store.titulares();
+  /** Nomes dos donos de uma conta, como estão no perfil (conta do casal: os dois). */
+  function nomesDonos(conta) {
     const donos = conta.dono === 'casal' ? ['perfil1', 'perfil2'] : [conta.dono];
-    return donos.map((k) => t[k]).filter(Boolean);
+    return donos.map((k) => nomesNaDescricao(ctx.nomePerfil(k))[0]).filter(Boolean);
   }
 
   /** Contas para onde uma transferência pode ir (ou de onde pode vir). */
   const contasDeTransferencia = (conta) => store.contasLancaveis(ctx.perfil)
     .filter((x) => (!conta || x.id !== conta.id) && !['cartao', 'investimento', 'beneficio'].includes(x.tipo));
 
-  /** Lançamento já importado na outra conta com o valor ao contrário e data próxima (o outro lado). */
+  /** Lançamento já importado na outra conta: valor ao contrário, mesmo dia (Pix é na hora; aceita 1 dia de virada). */
   function parNoOutroLado(outra, linha, usados) {
     let melhor = null;
     store.transacoes().forEach((t) => {
       if (t.tipo === 'transferencia' || t.contaId !== outra.id || usados.has(t.id)) return;
       if (store.efeitoNaConta(t, outra.id) !== -linha.valor) return;
       const dias = Math.abs(util.diffDias(t.data, linha.data));
-      if (dias > 3 || (melhor && melhor.dias <= dias)) return;
+      if (dias > 1 || (melhor && melhor.dias <= dias)) return;
       melhor = { t, dias };
     });
     return melhor && melhor.t;
   }
 
   /**
-   * A linha é transferência entre contas suas? Olha valor (o outro lado já importado),
-   * nome (titular da outra conta) e banco (da outra conta). Dois de três = transferência;
-   * só o nome = sugere, mas não marca (pode ser alguém com o mesmo nome).
+   * A linha é transferência entre contas suas? Olha valor (o outro lado já importado no mesmo dia),
+   * nome (o mesmo nome nos dois extratos, ou o nome do dono da outra conta) e banco (da outra conta).
+   * Dois de três = transferência; um só = sugere, sem marcar.
    */
   function entreContasPara(conta, linha, usados) {
     if (!linha.valor) return null;
     let melhor = null;
     const bancoAqui = bancoDe(conta.nome);
+    const nomesLinha = nomesNaDescricao(linha.descricao);
     contasDeTransferencia(conta).forEach((outra) => {
-      const nome = titularesDaConta(outra).some((n) => nomeBate(n, linha.descricao));
+      const par = parNoOutroLado(outra, linha, usados);
+      const nomesPar = par ? nomesNaDescricao(par.descricao) : [];
+      const donos = nomesDonos(outra);
+      const nome = nomesLinha.some((w) => nomesPar.includes(w) || donos.includes(w));
       const banco = bancoDe(outra.nome);
       const bancoOk = Boolean(banco && banco !== bancoAqui && BANCOS.find((b) => b.id === banco).re.test(util.norm(linha.descricao)));
-      const par = parNoOutroLado(outra, linha, usados);
       const pontos = (nome ? 1 : 0) + (bancoOk ? 1 : 0) + (par ? 1 : 0);
-      if (pontos < 2 && !nome) return;
+      if (pontos < 2 && !nome && !par) return;
       if (melhor && (melhor.pontos > pontos || (melhor.pontos === pontos && (melhor.par || !par)))) return;
       melhor = { conta: outra, nome, banco: bancoOk, valor: Boolean(par), par: par ? par.id : null, pontos };
     });
@@ -801,7 +801,9 @@
           c.transferencias[n.i] = ec.conta.id;
           if (ec.par) paresUsados.add(ec.par);
         } else {
-          c.dicas[n.i] = 'O nome bate com o seu, mas banco e valor não — se for entre suas contas, escolha a conta.';
+          c.dicas[n.i] = ec.valor
+            ? `Mesmo valor em ${ec.conta.nome} no mesmo dia — se for transferência entre suas contas, escolha a conta.`
+            : 'O nome bate, mas banco e valor não — se for entre suas contas, escolha a conta.';
         }
         c.selecionados.add(n.i);
       } else if (pagamento) {
@@ -1866,7 +1868,7 @@
         <div class="flex flex-wrap items-center justify-between gap-2 px-1">
           <div>
             <h3 class="text-sm font-semibold text-white">Novos no extrato</h3>
-            <p class="text-[11px] text-white/50">Não existem no Home Center. Marque os que devem entrar (já como conciliados).${!Object.values(store.titulares()).some(Boolean) ? ' Para reconhecer Pix entre as suas contas, cadastre o nome completo dos titulares em <b class="text-white/75">Contas e cadastros</b>.' : ''}${contaPessoal ? ' Conta pessoal: troque para <b class="text-white/75">Casal</b> o que é dos dois.' : ''}</p>
+            <p class="text-[11px] text-white/50">Não existem no Home Center. Marque os que devem entrar (já como conciliados).${contaPessoal ? ' Conta pessoal: troque para <b class="text-white/75">Casal</b> o que é dos dois.' : ''}</p>
           </div>
           <div class="flex gap-1.5">
             <button type="button" class="hc-btn hc-btn-sm" data-acao="conc-todos">Marcar todos</button>
@@ -2140,21 +2142,6 @@
               <input name="meta" class="hc-field" inputmode="numeric" data-dinheiro autocomplete="off" placeholder="Ex.: 4.500,00" value="${meta ? util.centavosParaTexto(meta) : ''}">
             </label>
             <button type="submit" class="hc-btn hc-btn-accent !py-2.5">Salvar</button>
-          </form>
-        </section>
-
-        <section class="hc-panel p-5 sm:p-6">
-          <h2 class="text-sm font-semibold text-white">Nome completo dos titulares</h2>
-          <p class="text-[11px] text-white/50 mt-0.5">Como aparece no Pix e na TED. Na importação, um Pix entre as suas contas vira transferência quando dois destes batem: <b class="text-white/75">valor</b> (o outro lado já importado), <b class="text-white/75">nome</b> e <b class="text-white/75">banco</b> da outra conta (pelo nome dela). Só o nome não basta: pode ser alguém com o mesmo nome.</p>
-          <form id="fin-titulares-form" class="grid grid-cols-1 sm:grid-cols-2 gap-3 mt-4">
-            ${['perfil1', 'perfil2'].map((k) => {
-              const bloqueado = store.slotSessao && store.slotSessao !== k;
-              return `<label class="min-w-0">
-                <span class="hc-label">${esc(ctx.nomePerfil(k))}</span>
-                <input name="${k}" class="hc-field" autocomplete="off" maxlength="80" placeholder="Nome e sobrenomes" value="${esc(store.titulares()[k] || '')}"${bloqueado ? ' disabled title="Só a própria pessoa edita"' : ''}>
-              </label>`;
-            }).join('')}
-            <div class="sm:col-span-2 flex justify-end"><button type="submit" class="hc-btn hc-btn-accent !py-2.5">Salvar nomes</button></div>
           </form>
         </section>
 
@@ -3237,15 +3224,6 @@
       store.definirMeta(ctx.perfil, Math.abs(valor));
       render(false);
       ctx.toast(valor ? 'Meta mensal salva.' : 'Meta mensal removida.');
-    }
-    if (form.id === 'fin-titulares-form') {
-      e.preventDefault();
-      ['perfil1', 'perfil2'].forEach((k) => {
-        const campo = form.elements.namedItem(k);
-        if (campo && !campo.disabled) store.salvarTitular(k, campo.value);
-      });
-      render(false);
-      ctx.toast('Nomes salvos.');
     }
   }
 
