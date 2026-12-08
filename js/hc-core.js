@@ -940,6 +940,7 @@
           // como veio na nota (abreviado) e o produto genérico, para a lista e as comparações
           original: String(i.original || i.nome || '').trim().slice(0, 100),
           produto: String(i.produto || '').trim().slice(0, 60),
+          marca: String(i.marca || '').trim().slice(0, 40),
           qtd: Number(i.qtd) > 0 ? Math.round(Number(i.qtd) * 1000) / 1000 : 1,
           unidade: String(i.unidade || 'UN').trim().slice(0, 6).toUpperCase(),
           valorUnit: num(i.valorUnit),

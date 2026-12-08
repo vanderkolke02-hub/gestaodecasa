@@ -146,13 +146,40 @@
     return new RegExp(`(^|\\s)${chave.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`).test(util.norm(nomeNota));
   }
 
-  function ultimoPreco(nome) {
-    const notas = store.notas(ctx.perfil).slice().sort((a, b) => b.data.localeCompare(a.data));
-    for (const n of notas) {
-      const item = n.itens.find((i) => casaCom(nome, i.nome));
-      if (item) return { valor: item.valorUnit || item.valorTotal, unidade: item.unidade, mercado: n.mercado, data: n.data };
+  /** Marca do produto: a que a IA devolveu ou, sem ela, a parte com inicial maiúscula depois do produto. */
+  function marcaDe(i) {
+    if (i.marca) return i.marca;
+    const palavras = String(i.nome || '').replace(/\s+\d+(?:[.,]\d+)?\s*(?:kg|g|ml|l|un)\b.*$/i, '').split(' ').filter(Boolean);
+    const prod = String(i.produto || '').split(' ').filter(Boolean);
+    let k = 1;
+    if (prod.length && prod.every((w, j) => util.norm(w) === util.norm(palavras[j] || ''))) k = prod.length;
+    while (k < palavras.length && !/^[A-ZÀ-Ý]/.test(palavras[k])) k += 1;
+    const marca = [];
+    for (; k < palavras.length; k += 1) {
+      const w = palavras[k];
+      if (/^[A-ZÀ-Ý]/.test(w)) marca.push(w);
+      else if (/^(de|da|do|dos|das|e)$/.test(w) && /^[A-ZÀ-Ý]/.test(palavras[k + 1] || '')) marca.push(w);
+      else break;
     }
-    return null;
+    return marca.slice(0, 3).join(' ');
+  }
+
+  /** Histórico de um item da lista nas notas: última compra (loja, marca, valor) e a marca mais comprada. */
+  function historicoItem(nome) {
+    const achados = [];
+    store.notas(ctx.perfil).forEach((n) => n.itens.forEach((i) => achados.push({ n, i })));
+    const exatos = achados.filter(({ i }) => i.produto && util.norm(i.produto) === util.norm(nome));
+    const lista = (exatos.length ? exatos : achados.filter(({ i }) => casaCom(nome, i.produto || i.nome)))
+      .sort((a, b) => b.n.data.localeCompare(a.n.data) || String(b.n.criadoEm).localeCompare(String(a.n.criadoEm)));
+    if (!lista.length) return null;
+    const { n, i } = lista[0];
+    const contagem = new Map();
+    lista.forEach((x) => { const m = marcaDe(x.i); if (m) contagem.set(m, (contagem.get(m) || 0) + 1); });
+    const [maisMarca, vezes] = [...contagem.entries()].sort((a, b) => b[1] - a[1])[0] || [null, 0];
+    return {
+      mercado: n.mercado, data: n.data, marca: marcaDe(i), valor: i.valorUnit || i.valorTotal, unidade: i.unidade,
+      maisComprada: maisMarca, vezes, compras: lista.length,
+    };
   }
 
   /* ------------------------------------------------------------------------
@@ -240,7 +267,7 @@
       const r = ia && ia[k] && ia[k].nome ? ia[k] : local;
       return Object.assign({}, i, {
         original: originais[k], nome: String(r.nome).trim() || local.nome,
-        produto: String(r.produto || local.produto).trim(), categoria: SECOES.some((x) => x.id === r.categoria) ? r.categoria : local.categoria,
+        produto: String(r.produto || local.produto).trim(), marca: String((ia && ia[k] && ia[k].marca) || '').trim(), categoria: SECOES.some((x) => x.id === r.categoria) ? r.categoria : local.categoria,
       });
     });
   }
@@ -368,15 +395,22 @@
       .filter((g) => g.itens.length);
 
     const linha = (it) => {
-      const preco = !it.comprado ? ultimoPreco(it.nome) : null;
-      const menor = preco ? menorPreco(it.nome) : null;
+      const h = historicoItem(it.nome);
+      const menor = h && !it.comprado ? menorPreco(it.nome) : null;
+      const un = h && h.unidade && h.unidade !== 'UN' ? `/${esc(h.unidade.toLowerCase())}` : '';
+      const rot = (t) => `<span class="text-white/35">${t}:</span>`;
+      const info = h ? `
+        <span class="block text-[11px] ${it.comprado ? 'text-white/35' : 'text-white/55'} leading-snug mt-0.5">
+          ${rot('Local')} ${esc(h.mercado)} · ${h.marca ? `${rot('Marca')} ${esc(h.marca)} · ` : ''}${rot('Valor')} <span class="hc-money">${brl(h.valor)}</span>${un}
+          ${h.compras > 1 && h.maisComprada ? `<br>${rot('Mais comprada')} ${esc(h.maisComprada)} (${h.vezes}×)` : ''}${menor && util.norm(menor.mercado) !== util.norm(h.mercado) && menor.valor < h.valor ? ` · <span class="text-emerald-300">menor: ${brl(menor.valor)} em ${esc(menor.mercado)}</span>` : ''}
+        </span>` : '';
       return `
         <div class="hc-row px-2 py-1.5">
           <label class="flex items-center gap-3 min-w-0 flex-1 cursor-pointer py-1">
             <input type="checkbox" class="hc-check" data-item="${esc(it.id)}"${it.comprado ? ' checked' : ''} aria-label="${it.comprado ? 'Voltar para a lista' : 'Marcar como comprado'}: ${esc(it.nome)}">
             <span class="min-w-0">
               <span class="block text-[13.5px] ${it.comprado ? 'text-white/40 line-through' : 'text-white'} truncate">${esc(it.nome)}${it.qtd ? ` <span class="text-white/50 text-[12px]">· ${esc(it.qtd)}</span>` : ''}</span>
-              ${preco ? `<span class="block text-[11px] text-white/45 truncate">Último: <span class="hc-money">${brl(preco.valor)}</span>${preco.unidade && preco.unidade !== 'UN' ? `/${esc(preco.unidade.toLowerCase())}` : ''} · ${esc(preco.mercado)} · ${util.fmtData(preco.data)}${menor && util.norm(menor.mercado) !== util.norm(preco.mercado) && menor.valor < preco.valor ? ` · <span class="text-emerald-300">menor: ${brl(menor.valor)} em ${esc(menor.mercado)}</span>` : ''}</span>` : ''}
+              ${info}
             </span>
           </label>
           <button type="button" class="hc-icon-btn" data-acao="remover-item" data-id="${esc(it.id)}" aria-label="Tirar ${esc(it.nome)} da lista">${ui.icone('x', 'w-3.5 h-3.5')}</button>
@@ -702,7 +736,7 @@
 
   function conferirNota(lido) {
     const itens = lido.itens.map((i) => ({
-      nome: i.nome, original: i.original || i.nome, produto: i.produto || '', categoria: i.categoria || categoriaDe(i.produto || i.nome),
+      nome: i.nome, original: i.original || i.nome, produto: i.produto || '', marca: i.marca || '', categoria: i.categoria || categoriaDe(i.produto || i.nome),
       qtd: i.qtd, unidade: i.unidade || 'UN',
       valorUnit: centavos(i.valorUnit), valorTotal: centavos(i.valorTotal != null ? i.valorTotal : (i.valorUnit || 0) * (i.qtd || 1)),
     }));
@@ -977,6 +1011,7 @@
     _entenderLocal: entenderLocal,
     _normalizarLocal: normalizarLocal,
     _nomeLoja: nomeLoja,
+    _marcaDe: marcaDe,
     _conferirNota: (contexto, lido) => { ctx = contexto; conferirNota(lido); },
   };
 })();

@@ -47,10 +47,11 @@ Regras:
 
 const PROMPT_NOMES = `Você recebe descrições de produtos como aparecem em NOTAS FISCAIS de supermercado brasileiras (abreviadas, em maiúsculas).
 Para CADA uma, na MESMA ORDEM, responda APENAS com JSON:
-{"itens":[{"nome":"Leite integral Italac 1 L","produto":"Leite integral","categoria":"frios"}]}
+{"itens":[{"nome":"Leite integral Italac 1 L","produto":"Leite integral","marca":"Italac","categoria":"frios"}]}
 Regras:
 - nome: por extenso e legível, em português com acentos, com a marca (inicial maiúscula) e o tamanho no fim ("500 g", "1 kg", "2 L", "350 ml"). Ex.: "BISC RECH TRAKINAS MOR 126G" → "Biscoito recheado Trakinas morango 126 g".
 - produto: o tipo genérico, sem marca nem tamanho, como alguém escreveria numa lista de compras. Ex.: "Biscoito recheado", "Leite integral", "Papel higiênico".
+- marca: só a marca (ex.: "Italac", "Sadia", "Nestlé", "Poços de Caldas"); "" se não houver (ex.: frutas a granel).
 - categoria: uma destas: ${SECOES.join(', ')}.
 - Exatamente um item por descrição recebida, mesma quantidade e mesma ordem. Se não entender, repita a descrição com inicial maiúscula.`;
 
@@ -281,6 +282,7 @@ Deno.serve(async (req) => {
       const itens = (Array.isArray(lido?.itens) ? lido.itens : []).map((i: any) => ({
         nome: String(i?.nome || '').trim().slice(0, 100),
         produto: String(i?.produto || '').trim().slice(0, 60),
+        marca: String(i?.marca || '').trim().slice(0, 40),
         categoria: SECOES.includes(i?.categoria) ? i.categoria : 'outros',
       }));
       if (itens.length !== nomes.length) return resposta({ erro: 'A IA não devolveu todos os produtos.' }, 502);
