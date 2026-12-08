@@ -1941,7 +1941,7 @@
   <div id="app-shell" class="app-shell-root hidden fixed inset-0 z-20 flex p-3 sm:p-4 lg:p-5 gap-3 sm:gap-4 lg:gap-5 overflow-hidden">
 
     <!-- Backdrop mobile para fechar a barra lateral -->
-    <div id="mobile-sidebar-backdrop" class="hidden fixed inset-0 bg-black/45 z-40"></div>
+    <div id="mobile-sidebar-backdrop" class="hidden fixed inset-0 bg-black/45 z-40" style="touch-action:none"></div>
 
     <!-- BARRA LATERAL NO LAYOUT DE REFERÊNCIA (RECOLHIDA EM PÍLULA / EXPANDIDA) -->
     <aside id="hc-sidebar" class="hc-sidebar select-none" aria-label="Navegação principal do Home Center">
@@ -3850,6 +3850,70 @@
           }).observe(sidebarEl);
         }
         sidebarEl.addEventListener('transitionend', pedirArco);
+      }
+
+      // Menu aberto no celular: arrastar em qualquer lugar da tela rola o arco (não precisa mirar no lado esquerdo)
+      if (arcoTrilho && mobileBackdrop) {
+        let y0 = 0, topo0 = 0, ultY = 0, ultT = 0, vel = 0, arrastou = false, inerciaRaf = 0;
+        const pararInercia = () => { if (inerciaRaf) { cancelAnimationFrame(inerciaRaf); arcoTrilho.style.scrollSnapType = ''; } inerciaRaf = 0; };
+        // Enquanto o dedo arrasta, o encaixe fica desligado (senão o arco pula de item em item)
+        const assentar = () => {
+          arcoTrilho.style.scrollSnapType = '';
+          const foco = navButtons.find((b) => b.classList.contains('is-foco'));
+          if (foco) {
+            const alvo = foco.offsetTop - (arcoTrilho.clientHeight - foco.offsetHeight) / 2;
+            arcoTrilho.scrollTo({ top: Math.max(0, alvo), behavior: 'smooth' });
+          }
+          aoPararArco();
+        };
+        let ignorarClique = false;
+        let arrastando = false;
+        mobileBackdrop.addEventListener('pointerdown', (e) => {
+          pararInercia();
+          arrastando = true; ignorarClique = false;
+          y0 = ultY = e.clientY; ultT = performance.now(); topo0 = arcoTrilho.scrollTop; vel = 0; arrastou = false;
+          try { mobileBackdrop.setPointerCapture(e.pointerId); } catch (err) { /* ok */ }
+        });
+        mobileBackdrop.addEventListener('pointermove', (e) => {
+          if (!arrastando) return;
+          if (!arrastou && Math.abs(e.clientY - y0) < 6) return;
+          if (!arrastou) arcoTrilho.style.scrollSnapType = 'none';
+          arrastou = true;
+          const agora = performance.now();
+          const dt = Math.max(1, agora - ultT);
+          vel = 0.8 * ((ultY - e.clientY) / dt) + 0.2 * vel; // px por ms
+          ultY = e.clientY; ultT = agora;
+          arcoTrilho.scrollTop = topo0 - (e.clientY - y0);
+        });
+        const soltar = () => {
+          if (!arrastando) return;
+          arrastando = false;
+          if (!arrastou) return; // foi só um toque: o clique fecha o menu
+          ignorarClique = true;  // o arraste não pode virar clique (que fecharia o menu)
+          setTimeout(() => { ignorarClique = false; }, 400);
+          if (performance.now() - ultT > 120) vel = 0; // parou o dedo antes de soltar
+          let v = Math.max(-20, Math.min(20, vel * 16)); // px por quadro (com limite, para não voar até o fim)
+          let antes = performance.now();
+          const passo = (agora) => {
+            const q = Math.min(3, (agora - antes) / 16); antes = agora;
+            arcoTrilho.scrollTop += v * q;
+            v *= Math.pow(0.9, q);
+            if (Math.abs(v) > 0.4) inerciaRaf = requestAnimationFrame(passo);
+            else { inerciaRaf = 0; assentar(); }
+          };
+          if (Math.abs(v) > 0.4) inerciaRaf = requestAnimationFrame(passo); else assentar();
+        };
+        mobileBackdrop.addEventListener('pointerup', soltar);
+        mobileBackdrop.addEventListener('pointercancel', soltar);
+        mobileBackdrop.addEventListener('click', (e) => {
+          if (ignorarClique) { e.stopImmediatePropagation(); ignorarClique = false; }
+        }, true);
+        // No computador, a rodinha do mouse em cima do fundo também rola o arco
+        mobileBackdrop.addEventListener('wheel', (e) => {
+          e.preventDefault();
+          arcoTrilho.scrollTop += e.deltaY;
+          trocarPeloFoco(160);
+        }, { passive: false });
       }
 
       // Metadados dos módulos do Home Center
