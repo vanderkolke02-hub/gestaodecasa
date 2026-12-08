@@ -26,7 +26,7 @@
   const ABAS = [
     { id: 'lancamentos', nome: 'Lançamentos' },
     { id: 'categorias', nome: 'Por categoria' },
-    { id: 'conciliacao', nome: 'Conciliação' },
+    { id: 'cartoes', nome: 'Cartões' },
     { id: 'cadastros', nome: 'Contas e cadastros' },
   ];
 
@@ -38,6 +38,7 @@
     mes: util.mesAtual(),
     filtro: filtroVazio(),
     conc: null,
+    cartao: 'todos',
     destaque: null,
     ultimaConta: {},
   };
@@ -956,7 +957,7 @@
         <div class="hc-tabs" role="tablist" aria-label="Seções do Financeiro">
           ${ABAS.map((a) => `
             <button type="button" role="tab" class="hc-tab" aria-selected="${a.id === estado.aba}" data-acao="aba" data-valor="${a.id}">
-              ${esc(a.nome)}${a.id === 'conciliacao' && pendentes ? `<span class="hc-tab-badge" title="${plural(pendentes, 'lançamento pendente', 'lançamentos pendentes')}">${pendentes > 99 ? '99+' : pendentes}</span>` : ''}
+              ${esc(a.nome)}${a.id === 'lancamentos' && pendentes ? `<span class="hc-tab-badge" title="${plural(pendentes, 'lançamento pendente', 'lançamentos pendentes')}">${pendentes > 99 ? '99+' : pendentes}</span>` : ''}
             </button>`).join('')}
         </div>
         ${comMes ? `
@@ -972,7 +973,8 @@
   function htmlAba() {
     if (!store.contas().length && estado.aba !== 'cadastros') return htmlBoasVindas();
     if (estado.aba === 'categorias') return htmlAbaCategorias();
-    if (estado.aba === 'conciliacao') return htmlAbaConciliacao();
+    if (estado.conc) return htmlResultadoConciliacao(); // simulação da importação (aberta pela conta)
+    if (estado.aba === 'cartoes') return htmlAbaCartoes();
     if (estado.aba === 'cadastros') return htmlAbaCadastros();
     return htmlAbaLancamentos();
   }
@@ -981,7 +983,7 @@
     const passos = [
       ['Contas e cartões', 'Cadastre onde o dinheiro mora: conta conjunta, contas individuais, cartões e carteira.'],
       ['Lance no dia a dia', 'Escreva como fala — "mercado 230 ontem cartão". O Home Center entende valor, data, conta e categoria.'],
-      ['Concilie com o banco', 'Importe o OFX/CSV do extrato ou da fatura: ele marca o que bate e mostra o que escapou.'],
+      ['Importe pela conta', 'Em Contas e cadastros, toque na conta e importe o extrato ou a fatura (OFX, CSV ou PDF): ele marca o que bate e mostra o que escapou.'],
     ];
     return `
       <section class="hc-panel p-6 sm:p-8">
@@ -1293,62 +1295,177 @@
   }
 
   /* ---------- Aba: Conciliação ---------- */
-  function htmlAbaConciliacao() {
-    if (estado.conc) return htmlResultadoConciliacao();
-    const perfil = ctx.perfil;
-    const contas = store.contasLancaveis(perfil);
-    const contaSel = estado.filtro.conta || contaPadrao();
-    const pendPorConta = contas
-      .map((c) => ({ c, n: store.transacoes().filter((t) => t.status === 'pendente' && (t.contaId === c.id || t.contaDestinoId === c.id) && store.podeVer(t.escopo, perfil)).length }))
-      .filter((x) => x.n);
+  /* ------------------------------------------------------------------------
+     CARTÕES: carteira com os cartões e as compras parceladas
+     ------------------------------------------------------------------------ */
+  // "AMAZON 03/08", "LOJA X PARC 3/10", "PARCELA 02 DE 06"
+  const RE_PARCELA = /(?:\bparc(?:ela)?\.?\s*)?\b(\d{1,2})\s*(?:\/|\bde\b)\s*(\d{1,2})\b\s*$|\bparc(?:ela)?\.?\s*(\d{1,2})\s*(?:\/|\bde\b)\s*(\d{1,2})\b/i;
+  function lerParcela(descricao, dataRef) {
+    const d = String(descricao || '').trim();
+    const m = RE_PARCELA.exec(d);
+    if (!m) return null;
+    const n = Number(m[1] || m[3]);
+    const total = Number(m[2] || m[4]);
+    if (!(n >= 1 && total >= 2 && total <= 48 && n <= total)) return null;
+    // Sem "PARC": "05/11" pode ser a data (dia/mês) da compra — se for uma data logo antes do lançamento, não é parcela
+    if (!/parc/i.test(m[0]) && util.validaISO(dataRef) && total <= 12) {
+      const ano = Number(dataRef.slice(0, 4));
+      const datas = [ano, ano - 1].map((a) => `${a}-${String(total).padStart(2, '0')}-${String(n).padStart(2, '0')}`).filter((x) => util.validaISO(x));
+      if (datas.some((x) => { const dif = util.diffDias(dataRef, x); return dif >= 0 && dif <= 7; })) return null;
+    }
+    const base = d.replace(m[0], ' ').replace(/[\s\-–·*]+$/, '').replace(/\s+/g, ' ').trim();
+    return { n, total, base: base || d };
+  }
+
+  const mesesEntre = (de, ate) => {
+    const [a1, m1] = de.split('-').map(Number);
+    const [a2, m2] = ate.split('-').map(Number);
+    return (a2 - a1) * 12 + (m2 - m1);
+  };
+
+  /** Compras parceladas dos cartões (a parcela mais recente de cada compra, avançada até o mês atual). */
+  function parcelasDosCartoes(cartoes) {
+    const ids = new Set(cartoes.map((c) => c.id));
+    const mesAtual = util.mesAtual();
+    const grupos = new Map();
+    store.transacoesVisiveis(ctx.perfil).forEach((t) => {
+      if (t.tipo !== 'despesa' || !ids.has(t.contaId)) return;
+      const p = lerParcela(t.descricao, t.dataCompra || t.data);
+      if (!p) return;
+      const k = `${t.contaId}|${util.chaveDescricao(p.base)}|${t.valor}|${p.total}`;
+      const atual = grupos.get(k);
+      if (!atual || p.n > atual.n) grupos.set(k, Object.assign({ t }, p));
+    });
+    return [...grupos.values()].map((g) => {
+      const mesParcela = util.mesDe(g.t.data);
+      const passou = Math.max(0, mesesEntre(mesParcela, mesAtual));
+      const n = Math.min(g.total, g.n + passou); // fatura não importada ainda: a parcela segue andando
+      return {
+        t: g.t, conta: store.conta(g.t.contaId), nome: g.base, valor: g.t.valor, n, total: g.total,
+        pago: n * g.t.valor, falta: (g.total - n) * g.t.valor,
+        ultimoMes: util.addMeses(mesParcela, g.total - g.n),
+      };
+    }).filter((p) => p.n < p.total || p.ultimoMes >= mesAtual)
+      .sort((a, b) => b.falta - a.falta || a.nome.localeCompare(b.nome));
+  }
+
+  const CORES_BANCO = [
+    [/santander/, '#ec0000', '#7a0000'], [/nubank|\bnu\b|roxinho/, '#8a05be', '#3d0066'], [/ita[uú]/, '#ec7000', '#123a8c'],
+    [/inter\b|banco inter/, '#ff7a00', '#c74400'], [/bradesco/, '#cc092f', '#5c0016'], [/c6/, '#3a3a3a', '#0b0b0b'],
+    [/caixa/, '#005ca9', '#003366'], [/\bbb\b|banco do brasil|ourocard/, '#1d4fa8', '#e8c400'], [/picpay/, '#21c25e', '#0d7a3a'],
+    [/mercado ?pago/, '#00b1ea', '#005f9e'], [/neon/, '#00c2ff', '#0055ff'], [/will/, '#ffd400', '#b38f00'],
+    [/xp\b/, '#2b2b2b', '#000'], [/sicoob|sicredi/, '#00a091', '#005a52'], [/next/, '#00e676', '#00813f'],
+  ];
+  const PALETA_CARTAO = [['#3b82f6', '#1e3a8a'], ['#14b8a6', '#0f4c47'], ['#a855f7', '#4c1d95'], ['#f43f5e', '#7f1d3a'], ['#f59e0b', '#7c4a03']];
+  function corCartao(c) {
+    const n = util.norm(c.nome);
+    const banco = CORES_BANCO.find(([re]) => re.test(n));
+    if (banco) return [banco[1], banco[2]];
+    let h = 0;
+    for (const ch of c.id) h = (h * 31 + ch.charCodeAt(0)) % 997;
+    return PALETA_CARTAO[h % PALETA_CARTAO.length];
+  }
+
+  function faturaDoMes(cartaoIds, mes) {
+    const ids = new Set(cartaoIds);
+    return store.transacoesVisiveis(ctx.perfil)
+      .filter((t) => ids.has(t.contaId) && t.data.startsWith(mes) && t.tipo !== 'transferencia')
+      .reduce((s, t) => s + (t.tipo === 'despesa' ? t.valor : -t.valor), 0);
+  }
+
+  function htmlAbaCartoes() {
+    const cartoes = store.contasLancaveis(ctx.perfil).filter((c) => c.tipo === 'cartao');
+    if (!cartoes.length) {
+      return `
+        <section class="hc-panel p-6 sm:p-8">
+          <h2 class="text-lg font-bold text-white">Sua carteira está vazia</h2>
+          <p class="text-sm text-white/60 mt-2">Cadastre os cartões de crédito em <b class="text-white/80">Contas e cadastros</b>. Depois, importe a fatura tocando no cartão: as compras parceladas aparecem aqui.</p>
+          <button type="button" class="hc-btn hc-btn-accent mt-4" data-acao="nova-conta">${ui.icone('mais', 'w-3.5 h-3.5')} Novo cartão</button>
+        </section>`;
+    }
+    if (estado.cartao !== 'todos' && !cartoes.some((c) => c.id === estado.cartao)) estado.cartao = 'todos';
+    const sel = estado.cartao === 'todos' ? cartoes : cartoes.filter((c) => c.id === estado.cartao);
+    const mes = util.mesAtual();
+    const parcelas = parcelasDosCartoes(sel);
+    const faltaTotal = parcelas.reduce((s, p) => s + p.falta, 0);
+    const porMes = parcelas.reduce((s, p) => s + (p.n < p.total || p.ultimoMes === mes ? p.valor : 0), 0);
+
+    // Próximos 6 meses: quanto das faturas já está comprometido com parcelas
+    const proximos = [1, 2, 3, 4, 5, 6].map((k) => {
+      const m = util.addMeses(mes, k);
+      return { m, v: parcelas.reduce((s, p) => s + (p.ultimoMes >= m ? p.valor : 0), 0) };
+    });
+    const maxProx = Math.max(1, ...proximos.map((x) => x.v));
+
+    const cartaoVisual = (c) => {
+      const [c1, c2] = corCartao(c);
+      const aberto = Math.max(0, -store.saldoConta(c.id));
+      const ativo = estado.cartao === c.id;
+      return `
+        <button type="button" class="hc-cartao${ativo ? ' is-ativo' : ''}" data-acao="cartao" data-valor="${esc(c.id)}" style="--c1:${c1};--c2:${c2}" aria-pressed="${ativo}">
+          <span class="flex items-start justify-between gap-2">
+            <span class="text-[13px] font-bold text-white truncate">${esc(c.nome)}</span>
+            <span class="text-[10px] text-white/70 shrink-0">${esc(nomePerfil(c.dono))}</span>
+          </span>
+          <span class="hc-cartao-chip" aria-hidden="true"></span>
+          <span class="block text-[10.5px] text-white/70">Fatura de ${esc(util.nomeMes(mes).split(' ')[0].toLowerCase())}</span>
+          <span class="block text-lg font-bold text-white hc-money leading-tight">${brl(Math.max(0, faturaDoMes([c.id], mes)))}</span>
+          <span class="block text-[10.5px] text-white/65">Em aberto ${brl(aberto)}</span>
+        </button>`;
+    };
+
+    const avatar = (p) => {
+      const [c1] = corCartao(p.conta || { nome: '', id: 'x' });
+      const letra = (p.nome.replace(/[^a-z0-9À-ú]/gi, '').charAt(0) || '?').toUpperCase();
+      return `<span class="hc-parc-avatar" style="--c1:${c1}">${esc(letra)}<span class="hc-parc-dot" style="background:${c1}"></span></span>`;
+    };
+
     return `
-      <div class="grid grid-cols-1 xl:grid-cols-3 gap-4">
-        <section class="hc-panel p-5 sm:p-6 xl:col-span-2">
-          <h2 class="text-base font-bold text-white">Importar extrato ou fatura</h2>
-          <p class="text-xs text-white/55 mt-1 leading-relaxed">O Home Center cruza <b class="text-white/80">valor exato</b>, <b class="text-white/80">data com até ${JANELA_DIAS} dias de diferença</b> e semelhança da descrição. Nada é gravado antes de você revisar a simulação.</p>
-          <form id="fin-conc-form" class="mt-5 space-y-4">
-            <label class="block max-w-sm">
-              <span class="hc-label">Conta do extrato</span>
-              <select name="conta" class="hc-field" required>
-                ${contas.map((c) => opcao(c.id, `${c.nome} · ${tipoContaNome(c.tipo)}`, contaSel)).join('')}
-              </select>
-            </label>
-            <label class="hc-dropzone" data-dropzone>
-              <input type="file" name="arquivo" accept=".ofx,.qfx,.csv,.txt,.pdf,application/pdf" class="sr-only">
-              <span class="hc-accent-text">${ui.icone('upload', 'w-6 h-6')}</span>
-              <span class="text-sm font-semibold text-white max-w-full truncate px-2" data-nome-arquivo>Escolher arquivo OFX, CSV ou PDF</span>
-              <span class="text-[11px] text-white/50">Extrato da conta ou fatura do cartão. PDF é lido por IA${pdfDisponivel() ? '' : ' (precisa do login na nuvem)'}</span>
-            </label>
-            <details class="group">
-              <summary class="text-xs text-white/60 hover:text-white cursor-pointer select-none">Ou cole o conteúdo do CSV</summary>
-              <textarea name="colar" rows="5" class="hc-field hc-mono mt-2" placeholder="data;descrição;valor&#10;05/11/2026;SUPERMERCADO X;-236,40"></textarea>
-            </details>
-            <button type="submit" class="hc-btn hc-btn-accent !py-2.5">Simular conciliação</button>
-          </form>
-        </section>
-        <aside class="space-y-4">
-          <section class="hc-panel p-5 sm:p-6">
-            <h3 class="text-sm font-semibold text-white">Como funciona</h3>
-            <ol class="mt-3 space-y-2.5 text-xs text-white/65 leading-relaxed list-decimal pl-4">
-              <li><b class="text-white/85">Encontrados</b> viram <span class="text-emerald-300">conciliados</span>.</li>
-              <li><b class="text-white/85">Novos no extrato</b> são gastos que escaparam — você escolhe quais importar.</li>
-              <li><b class="text-white/85">Sem correspondência</b> são pendentes do período que o banco não mostrou (lançados na conta errada, valor diferente ou ainda não compensados).</li>
-            </ol>
-            <p class="text-[11px] text-white/45 mt-3">Importar o mesmo arquivo de novo não duplica nada. No PDF a IA lê os lançamentos — confira a simulação antes de aplicar.</p>
-          </section>
-          <section class="hc-panel p-5 sm:p-6">
-            <h3 class="text-sm font-semibold text-white">Pendentes por conta</h3>
-            ${pendPorConta.length ? `
-              <div class="mt-3 space-y-1.5">
-                ${pendPorConta.map(({ c, n }) => `
-                  <div class="flex items-center justify-between gap-2 text-xs">
-                    <span class="text-white/80 truncate">${esc(c.nome)}</span>
-                    <span class="hc-chip hc-chip-warn">${n}</span>
-                  </div>`).join('')}
-              </div>` : '<p class="text-xs text-white/50 mt-2">Tudo conciliado por aqui.</p>'}
-          </section>
-        </aside>
-      </div>`;
+      <section class="hc-panel p-4 sm:p-5">
+        <div class="flex flex-wrap items-center justify-between gap-2 px-1">
+          <h2 class="text-sm font-semibold text-white">Carteira</h2>
+          <button type="button" class="hc-btn hc-btn-sm" data-acao="nova-conta">${ui.icone('mais', 'w-3.5 h-3.5')} Novo cartão</button>
+        </div>
+        <div class="flex gap-2 overflow-x-auto mt-3 pb-1" role="tablist" aria-label="Escolher cartão">
+          <button type="button" class="hc-chip-sel${estado.cartao === 'todos' ? ' is-ativo' : ''}" data-acao="cartao" data-valor="todos">${ui.icone('cartao', 'w-4 h-4')} Todos os cartões</button>
+          ${cartoes.map((c) => `<button type="button" class="hc-chip-sel${estado.cartao === c.id ? ' is-ativo' : ''}" data-acao="cartao" data-valor="${esc(c.id)}"><span class="w-3 h-3 rounded-full" style="background:${corCartao(c)[0]}"></span>${esc(c.nome)}</button>`).join('')}
+        </div>
+        <div class="hc-carteira mt-3">${cartoes.map(cartaoVisual).join('')}</div>
+      </section>
+
+      <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
+        <div class="hc-panel p-4"><div class="text-xs text-white/55">Fatura de ${esc(util.nomeMes(mes).split(' ')[0].toLowerCase())}</div><div class="text-xl font-bold text-white mt-1 hc-money">${brl(Math.max(0, faturaDoMes(sel.map((c) => c.id), mes)))}</div></div>
+        <div class="hc-panel p-4"><div class="text-xs text-white/55">Parcelas por mês</div><div class="text-xl font-bold text-white mt-1 hc-money">${brl(porMes)}</div><div class="text-[11px] text-white/45 mt-0.5">${plural(parcelas.length, 'compra parcelada', 'compras parceladas')}</div></div>
+        <div class="hc-panel p-4"><div class="text-xs text-white/55">Falta pagar</div><div class="text-xl font-bold text-amber-200 mt-1 hc-money">${brl(faltaTotal)}</div></div>
+        <div class="hc-panel p-4"><div class="text-xs text-white/55 mb-2">Próximos meses</div>
+          <div class="flex items-end gap-1 h-10" aria-label="Parcelas já comprometidas nos próximos meses">
+            ${proximos.map((x) => `<span class="flex-1 rounded-t bg-[rgba(var(--hc-accent-rgb),0.55)]" style="height:${Math.max(4, Math.round((x.v / maxProx) * 100))}%" title="${esc(util.nomeMes(x.m))}: ${brl(x.v)}"></span>`).join('')}
+          </div>
+          <div class="flex justify-between text-[9.5px] text-white/40 mt-1"><span>${esc(util.nomeMes(proximos[0].m).slice(0, 3))}</span><span>${esc(util.nomeMes(proximos[5].m).slice(0, 3))}</span></div>
+        </div>
+      </div>
+
+      <section class="space-y-3">
+        <h2 class="text-sm font-semibold text-white px-1">Parcelas${estado.cartao === 'todos' ? '' : ` · ${esc(sel[0].nome)}`}</h2>
+        ${parcelas.length ? parcelas.map((p) => `
+          <button type="button" class="hc-panel hc-parc w-full text-left p-4" data-acao="editar" data-id="${esc(p.t.id)}">
+            <span class="flex items-center gap-3">
+              ${avatar(p)}
+              <span class="min-w-0 flex-1">
+                <span class="block text-[14px] font-semibold text-white truncate">${esc(p.nome)}</span>
+                <span class="block text-[13px] text-white/55">${p.n} de ${p.total}${estado.cartao === 'todos' && p.conta ? ` · ${esc(p.conta.nome)}` : ''}</span>
+              </span>
+              <span class="text-[15px] font-bold text-white hc-money shrink-0">${brl(p.valor)}</span>
+            </span>
+            <span class="hc-parc-barra mt-3" aria-hidden="true"><span style="width:${Math.round((p.n / p.total) * 100)}%"></span></span>
+            <span class="flex justify-between gap-2 mt-2 text-[12.5px]">
+              <span class="text-white/55">Pago: <span class="hc-money text-white/80">${brl(p.pago)}</span></span>
+              <span class="text-white/55">Falta: <span class="hc-money text-white/80">${brl(p.falta)}</span></span>
+            </span>
+            <span class="block text-[12px] text-white/45 mt-2">${p.n >= p.total ? 'Última parcela neste mês' : `Última parcela em ${esc(util.nomeMes(p.ultimoMes))}`}</span>
+          </button>`).join('') : `
+          <div class="hc-panel p-5 text-xs text-white/55 leading-relaxed">Nenhuma compra parcelada encontrada${estado.cartao === 'todos' ? ' nos cartões' : ' neste cartão'}. Elas aparecem quando a fatura importada traz a parcela na descrição (ex.: "LOJA 03/10" ou "PARC 3/10").</div>`}
+      </section>`;
   }
 
   function htmlResultadoConciliacao() {
@@ -1997,6 +2114,87 @@
     });
   }
 
+  /** Toque na conta: saldo, importar extrato/fatura, ver lançamentos e editar. */
+  function abrirConta(c) {
+    const saldo = store.saldoConta(c.id);
+    const cartao = c.tipo === 'cartao';
+    const pend = store.transacoes().filter((t) => t.status === 'pendente' && (t.contaId === c.id || t.contaDestinoId === c.id) && store.podeVer(t.escopo, ctx.perfil)).length;
+    const ultimaImport = store.transacoes().filter((t) => t.contaId === c.id && t.origem === 'importacao').map((t) => t.dataCompra || t.data).sort().pop();
+    const corpo = `
+      <div class="space-y-4">
+        <div class="grid grid-cols-2 gap-3">
+          <div class="p-3 rounded-2xl bg-white/[0.03] border border-white/[0.08]">
+            <div class="text-[11px] text-white/55">${cartao ? 'Em aberto' : 'Saldo'}</div>
+            <div class="text-lg font-bold hc-money ${!cartao && saldo < 0 ? 'text-rose-300' : 'text-white'}">${cartao ? brl(Math.max(0, -saldo)) : `${saldo < 0 ? '−' : ''}${brl(Math.abs(saldo))}`}</div>
+          </div>
+          <div class="p-3 rounded-2xl bg-white/[0.03] border border-white/[0.08]">
+            <div class="text-[11px] text-white/55">Pendentes</div>
+            <div class="text-lg font-bold ${pend ? 'text-amber-200' : 'text-white'}">${pend}</div>
+          </div>
+        </div>
+        <form class="space-y-3" data-importar novalidate>
+          <input type="hidden" name="conta" value="${esc(c.id)}">
+          <div>
+            <div class="text-sm font-semibold text-white">Importar ${cartao ? 'fatura' : 'extrato'}</div>
+            <div class="text-[11px] text-white/50">OFX, CSV ou PDF${pdfDisponivel() ? ' (PDF lido por IA)' : ''}. Você revisa antes de gravar; importar de novo não duplica.${ultimaImport ? ` Último lançamento importado: ${util.fmtData(ultimaImport)}.` : ''}</div>
+          </div>
+          <label class="hc-dropzone" data-dropzone>
+            <input type="file" name="arquivo" accept=".ofx,.qfx,.csv,.txt,.pdf,application/pdf" class="sr-only">
+            <span class="hc-accent-text">${ui.icone('upload', 'w-6 h-6')}</span>
+            <span class="text-sm font-semibold text-white max-w-full truncate px-2" data-nome-arquivo>Escolher arquivo</span>
+          </label>
+          <details>
+            <summary class="text-xs text-white/60 cursor-pointer select-none">Ou cole o conteúdo do CSV</summary>
+            <textarea name="colar" rows="4" class="hc-field hc-mono mt-2" placeholder="data;descrição;valor&#10;05/11/2026;SUPERMERCADO X;-236,40"></textarea>
+            <button type="submit" class="hc-btn hc-btn-sm mt-2">Simular</button>
+          </details>
+        </form>
+        <div class="flex flex-wrap justify-between gap-2 pt-1">
+          <div class="flex flex-wrap gap-2">
+            <button type="button" class="hc-btn hc-btn-sm" data-ver>${ui.icone('recibo', 'w-3.5 h-3.5')} Lançamentos</button>
+            ${cartao ? `<button type="button" class="hc-btn hc-btn-sm" data-parcelas>${ui.icone('cartao', 'w-3.5 h-3.5')} Parcelas</button>` : ''}
+          </div>
+          <button type="button" class="hc-btn hc-btn-sm" data-editar>${ui.icone('nota', 'w-3.5 h-3.5')} Editar conta</button>
+        </div>
+      </div>`;
+    ui.modal({
+      titulo: c.nome,
+      subtitulo: `${tipoContaNome(c.tipo)} · ${nomePerfil(c.dono)}`,
+      largura: 'max-w-md',
+      corpo,
+      aoMontar: (painel, fechar) => {
+        const form = painel.querySelector('[data-importar]');
+        const simular = async () => {
+          await analisarExtrato(form);
+          if (estado.conc) fechar();
+        };
+        form.addEventListener('submit', (e) => { e.preventDefault(); simular(); });
+        const arquivo = form.elements.namedItem('arquivo');
+        arquivo.addEventListener('change', () => {
+          form.querySelector('[data-nome-arquivo]').textContent = arquivo.files[0] ? arquivo.files[0].name : 'Escolher arquivo';
+          if (arquivo.files[0]) simular();
+        });
+        const zona = form.querySelector('[data-dropzone]');
+        ['dragenter', 'dragover'].forEach((tipo) => zona.addEventListener(tipo, (e) => { e.preventDefault(); zona.classList.add('is-over'); }));
+        ['dragleave', 'drop'].forEach((tipo) => zona.addEventListener(tipo, () => zona.classList.remove('is-over')));
+        zona.addEventListener('drop', (e) => {
+          e.preventDefault();
+          if (e.dataTransfer && e.dataTransfer.files.length) { arquivo.files = e.dataTransfer.files; arquivo.dispatchEvent(new Event('change')); }
+        });
+        painel.querySelector('[data-ver]').addEventListener('click', () => {
+          fechar();
+          estado.aba = 'lancamentos';
+          estado.filtro = Object.assign(filtroVazio(), { conta: c.id });
+          render(false);
+          ctx.viewport.scrollTop = 0;
+        });
+        const btnParc = painel.querySelector('[data-parcelas]');
+        if (btnParc) btnParc.addEventListener('click', () => { fechar(); estado.aba = 'cartoes'; estado.cartao = c.id; render(false); ctx.viewport.scrollTop = 0; });
+        painel.querySelector('[data-editar]').addEventListener('click', () => { fechar(); abrirFormConta(store.conta(c.id) || c); });
+      },
+    });
+  }
+
   function abrirFormConta(existente) {
     const c = existente ? Object.assign({}, existente) : { nome: '', tipo: 'corrente', dono: ctx.perfil, saldoInicial: 0 };
     const uso = existente ? store.usoConta(existente.id) : 0;
@@ -2366,9 +2564,13 @@
         break;
       case 'editar-conta': {
         const c = store.conta(id);
-        if (c) abrirFormConta(c);
+        if (c) abrirConta(c);
         break;
       }
+      case 'cartao':
+        estado.cartao = valor || 'todos';
+        render(false);
+        break;
       case 'nova-entidade':
         abrirFormEntidade(null);
         break;

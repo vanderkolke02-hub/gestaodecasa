@@ -23,7 +23,7 @@ Responda APENAS com JSON neste formato:
 {"conta":"NOME DO BANCO/CARTÃO","total":1234.56,"vencimento":"AAAA-MM-DD","lancamentos":[{"data":"AAAA-MM-DD","descricao":"TEXTO","valor":-123.45}]}
 Regras:
 - data: formato AAAA-MM-DD. Se o ano não aparecer na linha, deduza pelo período do documento.
-- descricao: nome do estabelecimento ou histórico como aparece no documento, sem o "R$".
+- descricao: nome do estabelecimento ou histórico como aparece no documento, sem o "R$". Compra parcelada: mantenha a parcela no fim no formato "03/10" (parcela atual/total), ex.: "AMAZON MARKETPLACE 03/10".
 - valor: número decimal com ponto. NEGATIVO para saídas/gastos/débitos, POSITIVO para entradas/créditos/estornos.
 - Ignore saldos (anterior, do dia, final), totais, subtotais, limites e linhas de resumo.
 - Inclua TODOS os lançamentos individuais, de todas as páginas.`;
