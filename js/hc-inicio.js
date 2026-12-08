@@ -27,7 +27,7 @@
     { id: '3m', nome: '3 meses', dias: 91, passo: 3 },
     { id: '1m', nome: '1 mês', dias: 30, passo: 1 },
   ];
-  const estado = { periodo: '6m', cartao: null };
+  const estado = { periodo: '6m', cartao: 'todos', carteiraAberta: false };
   let ctx = null;
   let raiz = null;
   let serie = []; // pontos do gráfico do balanço (para o toque/hover)
@@ -51,11 +51,6 @@
     if (a >= 1e6) return `${s}R$ ${(a / 1e6).toLocaleString('pt-BR', { maximumFractionDigits: 1 })} mi`;
     if (a >= 1e3) return `${s}R$ ${(a / 1e3).toLocaleString('pt-BR', { maximumFractionDigits: 1 })} mil`;
     return `${s}R$ ${Math.round(a)}`;
-  }
-
-  function corCartao(c) {
-    if (HC.financeiro && HC.financeiro.corCartao) return HC.financeiro.corCartao(c);
-    return ['#3b82f6', '#1e3a8a'];
   }
 
   /** Fatura do mês de um cartão (o que foi lançado com data no mês, menos estornos). */
@@ -138,7 +133,7 @@
             <h2 class="text-sm font-medium text-white/70">Balanço geral</h2>
             <div class="flex flex-wrap items-baseline gap-x-2.5 gap-y-1 mt-1">
               <span class="hc-money text-2xl sm:text-3xl font-bold text-white tracking-tight">${sinalBrl(atual)}</span>
-              ${serie.length > 1 && delta ? `<span class="text-xs font-semibold ${delta > 0 ? 'text-emerald-300' : 'text-rose-300'}">${delta > 0 ? '↑' : '↓'} ${Math.abs(pct).toLocaleString('pt-BR', { maximumFractionDigits: 1 })}% <span class="hc-money font-normal text-white/45">(${delta > 0 ? '+' : '−'}${brl(Math.abs(delta))})</span></span>` : ''}
+              ${serie.length > 1 && delta ? `<span class="text-xs font-semibold ${delta > 0 ? 'text-emerald-300' : 'text-rose-300'}">${delta > 0 ? '↑' : '↓'} ${inicio ? `${Math.abs(pct).toLocaleString('pt-BR', { maximumFractionDigits: 1 })}% ` : ''}<span class="hc-money font-normal ${inicio ? 'text-white/45' : ''}">${inicio ? '(' : ''}${delta > 0 ? '+' : '−'}${brl(Math.abs(delta))}${inicio ? ')' : ''}</span></span>` : ''}
             </div>
           </div>
           <div class="hc-ini-periodos" role="tablist" aria-label="Período do gráfico">
@@ -181,36 +176,14 @@
   function htmlCartoes() {
     const mes = util.mesAtual();
     const cartoes = store.contasVisiveis(ctx.perfil).filter((c) => c.tipo === 'cartao');
-    if (estado.cartao && !cartoes.some((c) => c.id === estado.cartao)) estado.cartao = null;
-    const frente = cartoes.find((c) => c.id === estado.cartao) || cartoes[0];
-    const atras = cartoes.filter((c) => c !== frente).slice(0, 2);
-
-    const pilha = frente ? `
-      <div class="hc-ini-pilha" style="--atras:${atras.length}">
-        ${atras.map((c, i) => {
-          const [c1, c2] = corCartao(c);
-          return `<button type="button" class="hc-ini-cartao is-atras" style="--c1:${c1};--c2:${c2};--i:${atras.length - i}" data-ini="cartao" data-valor="${esc(c.id)}" aria-label="Mostrar ${esc(c.nome)}">
-            <span class="text-[11px] font-semibold truncate">${esc(c.nome)}</span>
-            <span class="hc-money text-[11px] opacity-80">${brl(faturaDoMes(c.id, mes))}</span>
-          </button>`;
-        }).join('')}
-        ${(() => {
-          const [c1, c2] = corCartao(frente);
-          return `<button type="button" class="hc-ini-cartao is-frente" style="--c1:${c1};--c2:${c2}" data-ini="ir" data-valor="financeiro:cartoes" aria-label="Abrir a fatura de ${esc(frente.nome)}">
-            <span class="flex items-start justify-between gap-2">
-              <span class="min-w-0">
-                <span class="block text-[15px] font-bold tracking-tight truncate">${esc(frente.nome)}</span>
-                <span class="block text-[11px] opacity-75">${esc(nomePerfil(frente.dono))}</span>
-              </span>
-              <span class="hc-ini-chip-cartao" aria-hidden="true"></span>
-            </span>
-            <span class="block mt-auto">
-              <span class="block text-[11px] opacity-75">Fatura de ${esc(util.nomeMes(mes).split(' ')[0].toLowerCase())}</span>
-              <span class="hc-money block text-xl font-bold tracking-tight">${brl(faturaDoMes(frente.id, mes))}</span>
-            </span>
-          </button>`;
-        })()}
-      </div>` : `
+    if (estado.cartao !== 'todos' && !cartoes.some((c) => c.id === estado.cartao)) estado.cartao = 'todos';
+    const F = HC.financeiro;
+    const pilha = cartoes.length && F && F.htmlCarteira
+      ? F.htmlCarteira({
+        cartoes, sel: estado.cartao, aberta: estado.carteiraAberta, mes, attr: 'data-ini', nomePerfil,
+        fatura: (ids) => ids.reduce((s, id) => s + faturaDoMes(id, mes), 0),
+      })
+      : `
       <div class="p-4 rounded-2xl bg-white/[0.03] border border-dashed border-white/[0.12] text-center">
         <p class="text-xs text-white/70">Nenhum cartão cadastrado.</p>
         <p class="text-[11px] text-white/45 mt-1">Cadastre em Financeiro → Contas e cadastros.</p>
@@ -243,7 +216,7 @@
           <h2 class="text-sm font-semibold text-white">Meus cartões</h2>
           ${cartoes.length ? `<span class="text-[11px] text-white/45">${plural(cartoes.length, 'cartão', 'cartões')}</span>` : ''}
         </div>
-        <div class="mt-4">${pilha}</div>
+        <div class="mt-2">${pilha}</div>
         <div class="grid grid-cols-2 gap-2 mt-4">
           <button type="button" class="hc-btn hc-btn-sm justify-center" data-ini="ir" data-valor="financeiro:lancamentos">${ui.icone('mais', 'w-3.5 h-3.5')} Lançar</button>
           <button type="button" class="hc-btn hc-btn-accent hc-btn-sm justify-center" data-ini="ir" data-valor="financeiro:cartoes">${ui.icone('cartao', 'w-3.5 h-3.5')} Ver faturas</button>
@@ -339,7 +312,7 @@
             <h2 class="text-sm font-semibold text-white">Investimentos</h2>
             <div class="flex flex-wrap items-baseline gap-x-2 mt-0.5">
               <span class="hc-money text-lg font-bold text-white">${brl(total)}</span>
-              ${delta ? `<span class="text-[11px] font-semibold ${delta > 0 ? 'text-emerald-300' : 'text-rose-300'}">${delta > 0 ? '↑' : '↓'} ${Math.abs(pct).toLocaleString('pt-BR', { maximumFractionDigits: 1 })}% no mês</span>` : ''}
+              ${delta && antes ? `<span class="text-[11px] font-semibold ${delta > 0 ? 'text-emerald-300' : 'text-rose-300'}">${delta > 0 ? '↑' : '↓'} ${Math.abs(pct).toLocaleString('pt-BR', { maximumFractionDigits: 1 })}% no mês</span>` : ''}
             </div>
           </div>
           <button type="button" class="text-[11px] text-white/55 hover:text-white shrink-0" data-ini="ir" data-valor="investimentos">Ver tudo</button>
@@ -495,7 +468,20 @@
     const v = el.dataset.valor;
     switch (el.dataset.ini) {
       case 'periodo': estado.periodo = v; render(); break;
-      case 'cartao': estado.cartao = v; render(); break;
+      case 'carteira': {
+        // abre/fecha sem redesenhar, para a animação aparecer
+        estado.carteiraAberta = !estado.carteiraAberta;
+        if (HC.financeiro && HC.financeiro.alternarCarteira) HC.financeiro.alternarCarteira(raiz.querySelector('[data-carteira]'), estado.carteiraAberta, estado.cartao);
+        break;
+      }
+      case 'cartao': {
+        // tocar no mesmo cartão volta para todos; a carteira continua aberta
+        const novo = v && v !== estado.cartao ? v : 'todos';
+        raiz.querySelectorAll('.hc-cw-cartao').forEach((b) => b.classList.toggle('is-sel', b.dataset.valor === novo));
+        estado.cartao = novo;
+        setTimeout(() => { if (estaNaTela()) render(); }, 380);
+        break;
+      }
       case 'ir': {
         const [modulo, aba] = String(v).split(':');
         if (aba && modulo === 'financeiro' && HC.financeiro && HC.financeiro.abrirAba) HC.financeiro.abrirAba(aba);

@@ -1568,6 +1568,72 @@
     return PALETA_CARTAO[h % PALETA_CARTAO.length];
   }
 
+  /**
+   * Carteira de couro (Financeiro → Cartões e Início): cartões em escada no bolso; tocar abre em leque.
+   * opts: { cartoes, sel ('todos' | id), aberta, mes, fatura(ids) → centavos, attr ('data-acao' | 'data-ini'), rodape(dica) → html, nomePerfil(k) }
+   */
+  function htmlCarteira(o) {
+    const nomeMesCurto = (m) => util.nomeMes(m).split(' ')[0].toLowerCase();
+    const A = o.attr || 'data-acao';
+    const itens = o.cartoes.map((c) => { const [c1, c2] = corCartao(c); return { id: c.id, nome: c.nome, dono: o.nomePerfil ? o.nomePerfil(c.dono) : nomePerfil(c.dono), c1, c2 }; });
+    // o escolhido fica na frente da pilha
+    const ordem = itens.filter((x) => x.id !== o.sel).concat(itens.filter((x) => x.id === o.sel));
+    const n = ordem.length;
+    const passo = n > 1 ? Math.min(24, 66 / (n - 1)) : 0;
+    const passoAng = n > 1 ? Math.min(9.7, 29 / (n - 1)) : 0;
+    const cartaoHtml = (x, i) => {
+      const f = n > 1 ? i / (n - 1) : 0.5;
+      const ang = (i - (n - 1) / 2) * passoAng;
+      const topo = i * passo + 4;
+      const topoFinal = n > 1 ? -72 + 80 * Math.pow(f, 1.6) : -60;
+      const vars = `--top:${topo.toFixed(1)}px;--z:${i + 1};--fx:${(ang * 1.93).toFixed(1)}px;--fy:${(topoFinal - topo).toFixed(1)}px;--fr:${ang.toFixed(2)}deg;--c1:${x.c1};--c2:${x.c2}`;
+      return `
+      <button type="button" class="hc-cw-cartao${x.id === o.sel ? ' is-sel' : ''}" style="${vars}" ${A}="cartao" data-valor="${esc(x.id)}" aria-pressed="${x.id === o.sel}" tabindex="${o.aberta ? 0 : -1}">
+        <span class="hc-cw-topo"><span class="hc-cw-logo">${esc(x.nome)}</span><span class="hc-cw-dica">${esc(x.dono)}</span></span>
+        <span class="hc-cw-meta"><span>Fatura ${esc(nomeMesCurto(o.mes))}</span><span class="hc-money">${brl(o.fatura([x.id]))}</span></span>
+      </button>`;
+    };
+    const escolhido = o.cartoes.find((c) => c.id === o.sel);
+    const [vInt, vCent] = valorPartes(o.fatura(escolhido ? [escolhido.id] : o.cartoes.map((c) => c.id)));
+    const dica = dicaDaCarteira(o.aberta, o.sel);
+    return `
+        <div class="hc-cw-palco${o.aberta ? ' is-aberta' : ''}" data-carteira>
+          <div class="hc-cw${o.aberta ? ' is-aberta' : ''}" ${A}="carteira">
+            <div class="hc-cw-casco">
+              <div class="hc-cw-grao"></div>
+              <div class="hc-cw-costura"></div>
+              <div class="hc-cw-titulo">Carteira</div>
+              <div class="hc-cw-clip"><div class="hc-cw-fenda">${ordem.map(cartaoHtml).join('')}</div></div>
+              <div class="hc-cw-sombra"></div>
+              <button type="button" class="hc-cw-bolso" ${A}="carteira" aria-expanded="${o.aberta}" aria-label="Abrir ou fechar a carteira">
+                <span class="hc-cw-grao"></span>
+                <span class="hc-cw-bolso-costura"></span>
+                <span class="hc-cw-saldo">
+                  <span class="hc-cw-rotulo block">${esc(escolhido ? escolhido.nome : `Todos os cartões · ${plural(o.cartoes.length, 'cartão', 'cartões')}`)}</span>
+                  <span class="hc-cw-valor block hc-money">${esc(vInt)}<small>${esc(vCent)}</small></span>
+                  <span class="hc-cw-sub block">Fatura de ${esc(nomeMesCurto(o.mes))}</span>
+                </span>
+              </button>
+            </div>
+          </div>
+          <div class="hc-cw-rodape">${o.rodape ? o.rodape(dica) : `<span class="hc-cw-ponto"></span><span data-carteira-dica>${dica}</span>`}</div>
+        </div>`;
+  }
+  const dicaDaCarteira = (aberta, sel) => (aberta
+    ? (sel === 'todos' || !sel ? 'Escolha um cartão ou toque no bolso para fechar' : 'Toque no mesmo cartão para ver todos')
+    : 'Toque na carteira para abrir os cartões em leque');
+
+  /** Abre/fecha a carteira já desenhada (sem redesenhar, para a animação aparecer). */
+  function alternarCarteira(w, aberta, sel) {
+    if (!w) return;
+    w.classList.toggle('is-aberta', aberta);
+    w.querySelector('.hc-cw').classList.toggle('is-aberta', aberta);
+    w.querySelector('.hc-cw-bolso').setAttribute('aria-expanded', String(aberta));
+    w.querySelectorAll('.hc-cw-cartao').forEach((b) => { b.tabIndex = aberta ? 0 : -1; });
+    const dica = w.querySelector('[data-carteira-dica]');
+    if (dica) dica.textContent = dicaDaCarteira(aberta, sel);
+  }
+
   function faturaDoMes(cartaoIds, mes) {
     const ids = new Set(cartaoIds);
     return store.transacoesVisiveis(ctx.perfil)
@@ -1629,62 +1695,22 @@
     const nomeMesCurto = (m) => util.nomeMes(m).split(' ')[0].toLowerCase();
     const aberta = Boolean(estado.carteiraAberta);
 
-    // Carteira de couro: os cartões ficam em escada no bolso; tocar abre em leque.
-    // Tocar num cartão escolhe; tocar de novo no mesmo volta para todos.
-    const itens = cartoes.map((c) => { const [c1, c2] = corCartao(c); return { id: c.id, nome: c.nome, dono: nomePerfil(c.dono), c1, c2 }; });
-    // o escolhido fica na frente da pilha
-    const ordem = itens.filter((x) => x.id !== estado.cartao).concat(itens.filter((x) => x.id === estado.cartao));
-    const n = ordem.length;
-    const passo = n > 1 ? Math.min(24, 66 / (n - 1)) : 0;
-    const passoAng = n > 1 ? Math.min(9.7, 29 / (n - 1)) : 0;
-    const cartaoHtml = (x, i) => {
-      const f = n > 1 ? i / (n - 1) : 0.5;
-      const ang = (i - (n - 1) / 2) * passoAng;
-      const topo = i * passo + 4;
-      const topoFinal = n > 1 ? -72 + 80 * Math.pow(f, 1.6) : -60;
-      const vars = `--top:${topo.toFixed(1)}px;--z:${i + 1};--fx:${(ang * 1.93).toFixed(1)}px;--fy:${(topoFinal - topo).toFixed(1)}px;--fr:${ang.toFixed(2)}deg;--c1:${x.c1};--c2:${x.c2}`;
-      return `
-      <button type="button" class="hc-cw-cartao${x.id === estado.cartao ? ' is-sel' : ''}" style="${vars}" data-acao="cartao" data-valor="${esc(x.id)}" aria-pressed="${x.id === estado.cartao}" tabindex="${aberta ? 0 : -1}">
-        <span class="hc-cw-topo"><span class="hc-cw-logo">${esc(x.nome)}</span><span class="hc-cw-dica">${esc(x.dono)}</span></span>
-        <span class="hc-cw-meta"><span>Fatura ${esc(nomeMesCurto(mes))}</span><span class="hc-money">${brl(Math.max(0, faturaDoMes([x.id], mes)))}</span></span>
-      </button>`;
-    };
-    const [vInt, vCent] = valorPartes(fatura);
-    const dicaCarteira = aberta
-      ? (estado.cartao === 'todos' ? 'Escolha um cartão ou toque no bolso para fechar' : 'Toque no mesmo cartão para ver todos')
-      : 'Toque na carteira para abrir os cartões em leque';
+    const carteiraPalco = htmlCarteira({
+      cartoes, sel: estado.cartao, aberta, mes, attr: 'data-acao',
+      fatura: (ids) => Math.max(0, faturaDoMes(ids, mes)),
+      rodape: (dica) => `
+            <button type="button" class="hc-icon-btn" data-acao="mes-cartao" data-valor="-1" aria-label="Fatura do mês anterior">${ui.icone('esq', 'w-4 h-4')}</button>
+            <span class="hc-cw-ponto"></span>
+            <span data-carteira-dica>${dica}</span>
+            <button type="button" class="hc-icon-btn" data-acao="mes-cartao" data-valor="1" aria-label="Fatura do mês seguinte">${ui.icone('dir', 'w-4 h-4')}</button>`,
+    });
     const carteira = `
       <section class="hc-panel p-4 sm:p-5">
         <div class="flex items-center justify-between gap-2 px-1">
           <h2 class="text-sm font-semibold text-white">Carteira</h2>
           <button type="button" class="hc-btn hc-btn-sm" data-acao="nova-conta">${ui.icone('mais', 'w-3.5 h-3.5')} Novo cartão</button>
         </div>
-        <div class="hc-cw-palco${aberta ? ' is-aberta' : ''}" data-carteira>
-          <div class="hc-cw${aberta ? ' is-aberta' : ''}" data-acao="carteira">
-            <div class="hc-cw-casco">
-              <div class="hc-cw-grao"></div>
-              <div class="hc-cw-costura"></div>
-              <div class="hc-cw-titulo">Carteira</div>
-              <div class="hc-cw-clip"><div class="hc-cw-fenda">${ordem.map(cartaoHtml).join('')}</div></div>
-              <div class="hc-cw-sombra"></div>
-              <button type="button" class="hc-cw-bolso" data-acao="carteira" aria-expanded="${aberta}" aria-label="Abrir ou fechar a carteira">
-                <span class="hc-cw-grao"></span>
-                <span class="hc-cw-bolso-costura"></span>
-                <span class="hc-cw-saldo">
-                  <span class="hc-cw-rotulo block">${esc(estado.cartao === 'todos' ? `Todos os cartões · ${plural(cartoes.length, 'cartão', 'cartões')}` : sel[0].nome)}</span>
-                  <span class="hc-cw-valor block hc-money">${esc(vInt)}<small>${esc(vCent)}</small></span>
-                  <span class="hc-cw-sub block">Fatura de ${esc(nomeMesCurto(mes))}</span>
-                </span>
-              </button>
-            </div>
-          </div>
-          <div class="hc-cw-rodape">
-            <button type="button" class="hc-icon-btn" data-acao="mes-cartao" data-valor="-1" aria-label="Fatura do mês anterior">${ui.icone('esq', 'w-4 h-4')}</button>
-            <span class="hc-cw-ponto"></span>
-            <span data-carteira-dica>${dicaCarteira}</span>
-            <button type="button" class="hc-icon-btn" data-acao="mes-cartao" data-valor="1" aria-label="Fatura do mês seguinte">${ui.icone('dir', 'w-4 h-4')}</button>
-          </div>
-        </div>
+        ${carteiraPalco}
       </section>`;
 
     const tile = (acao, titulo, valor, nota, cor) => `
@@ -3005,16 +3031,7 @@
       case 'carteira': {
         // abre/fecha sem redesenhar, para a animação aparecer
         estado.carteiraAberta = !estado.carteiraAberta;
-        const w = raiz.querySelector('[data-carteira]');
-        if (w) {
-          const ab = estado.carteiraAberta;
-          w.classList.toggle('is-aberta', ab);
-          w.querySelector('.hc-cw').classList.toggle('is-aberta', ab);
-          w.querySelector('.hc-cw-bolso').setAttribute('aria-expanded', String(ab));
-          w.querySelectorAll('.hc-cw-cartao').forEach((b) => { b.tabIndex = ab ? 0 : -1; });
-          const dica = w.querySelector('[data-carteira-dica]');
-          if (dica) dica.textContent = ab ? (estado.cartao === 'todos' ? 'Escolha um cartão ou toque no bolso para fechar' : 'Toque no mesmo cartão para ver todos') : 'Toque na carteira para abrir os cartões em leque';
-        }
+        alternarCarteira(raiz.querySelector('[data-carteira]'), estado.carteiraAberta, estado.cartao);
         break;
       }
       case 'mes-cartao':
@@ -3243,6 +3260,8 @@
     // Exposto para testes manuais no console do navegador
     /** Cor do cartão (banco pelo nome) — usada também no Início. */
     corCartao,
+    htmlCarteira,
+    alternarCarteira,
     /** Abre o Financeiro já numa aba (o Início usa para "Ver faturas"). */
     abrirAba(aba) { if (ABAS.some((a) => a.id === aba)) estado.aba = aba; },
     _interno: { interpretar: (t) => (ctx ? interpretar(t) : null), lerExtrato, cruzar },
