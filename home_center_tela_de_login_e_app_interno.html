@@ -1894,7 +1894,7 @@
   <div id="app-shell" class="app-shell-root hidden fixed inset-0 z-20 flex p-3 sm:p-4 lg:p-5 gap-3 sm:gap-4 lg:gap-5 overflow-hidden">
 
     <!-- Backdrop mobile para fechar a barra lateral -->
-    <div id="mobile-sidebar-backdrop" class="hidden fixed inset-0 bg-black/60 backdrop-blur-sm z-40"></div>
+    <div id="mobile-sidebar-backdrop" class="hidden fixed inset-0 bg-black/45 z-40"></div>
 
     <!-- BARRA LATERAL NO LAYOUT DE REFERÊNCIA (RECOLHIDA EM PÍLULA / EXPANDIDA) -->
     <aside id="hc-sidebar" class="hc-sidebar select-none" aria-label="Navegação principal do Home Center">
@@ -3752,12 +3752,35 @@
         const btn = navButtons.find((b) => b.classList.contains('is-active'));
         if (!btn || !arcoTrilho || !arcoTrilho.clientHeight) return;
         const alvo = btn.offsetTop - (arcoTrilho.clientHeight - btn.offsetHeight) / 2;
+        if (Math.abs(arcoTrilho.scrollTop - Math.max(0, alvo)) > 1) arcoIgnorarAte = Date.now() + (suave ? 900 : 200);
         arcoTrilho.scrollTo({ top: Math.max(0, alvo), behavior: suave ? 'smooth' : 'auto' });
         pedirArco();
       }
 
+      // Rolar o menu já troca de página: quando a rolagem para, abre o item que ficou no centro
+      let arcoIgnorarAte = 0;   // rolagem feita pelo próprio app (centralizar o ativo) não troca de página
+      let arcoTocando = false;  // dedo ainda no menu: espera soltar
+      let arcoTimer = 0;
+      function aoPararArco() {
+        clearTimeout(arcoTimer);
+        arcoTimer = setTimeout(() => {
+          if (arcoTocando || Date.now() < arcoIgnorarAte) return;
+          const foco = navButtons.find((b) => b.classList.contains('is-foco'));
+          if (!foco || !foco.dataset.module || foco.dataset.module === currentModule) return;
+          if (document.querySelector('.hc-modal-backdrop')) return;
+          renderModule(foco.dataset.module, { manterMenu: true });
+        }, 280);
+      }
+
       if (arcoTrilho) {
-        arcoTrilho.addEventListener('scroll', pedirArco, { passive: true });
+        arcoTrilho.addEventListener('scroll', () => {
+          pedirArco();
+          if (Date.now() >= arcoIgnorarAte) aoPararArco();
+        }, { passive: true });
+        arcoTrilho.addEventListener('touchstart', () => { arcoTocando = true; clearTimeout(arcoTimer); }, { passive: true });
+        const soltar = () => { arcoTocando = false; aoPararArco(); };
+        arcoTrilho.addEventListener('touchend', soltar, { passive: true });
+        arcoTrilho.addEventListener('touchcancel', soltar, { passive: true });
         window.addEventListener('resize', pedirArco);
         if (window.ResizeObserver) {
           let altura = 0;
@@ -3819,7 +3842,8 @@
         }
       };
 
-      function renderModule(moduleKey) {
+      function renderModule(moduleKey, opcoes) {
+        const manterMenu = Boolean(opcoes && opcoes.manterMenu); // trocou pela rolagem do menu: o menu fica aberto
         currentModule = MODULE_META[moduleKey] ? moduleKey : 'home';
         try { localStorage.setItem('home_center_ultimo_modulo', currentModule); } catch (err) { /* ok */ }
         const meta = MODULE_META[currentModule];
@@ -3831,9 +3855,12 @@
           btn.classList.toggle('is-active', isActive);
           btn.setAttribute('aria-current', isActive ? 'page' : 'false');
         });
-        centralizarAtivo(true);
-
-        closeMobileSidebar();
+        if (!manterMenu) {
+          centralizarAtivo(true);
+          closeMobileSidebar();
+        } else {
+          pedirArco();
+        }
 
         if (currentModule === 'configuracoes') {
           moduleViewport.innerHTML = buildSettingsView();
