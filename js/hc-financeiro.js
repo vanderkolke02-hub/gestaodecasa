@@ -3241,6 +3241,10 @@
       render(true);
     },
     // Exposto para testes manuais no console do navegador
+    /** Cor do cartão (banco pelo nome) — usada também no Início. */
+    corCartao,
+    /** Abre o Financeiro já numa aba (o Início usa para "Ver faturas"). */
+    abrirAba(aba) { if (ABAS.some((a) => a.id === aba)) estado.aba = aba; },
     _interno: { interpretar: (t) => (ctx ? interpretar(t) : null), lerExtrato, cruzar },
   };
 })();

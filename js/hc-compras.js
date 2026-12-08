@@ -1007,6 +1007,7 @@
       render(true);
     },
     pendentes: (perfil) => store.lista(perfil).filter((x) => !x.comprado).length,
+    categoriaDe,
     // para testes
     _entenderLocal: entenderLocal,
     _normalizarLocal: normalizarLocal,
