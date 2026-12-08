@@ -1425,10 +1425,10 @@
     .hc-cw-meta span:last-child { font-size: 13px; font-weight: 700; font-variant-numeric: tabular-nums; }
     .hc-cw.is-aberta .hc-cw-dica { opacity: .85; transform: none; }
     .hc-cw.is-aberta .hc-cw-meta { opacity: 1; transform: none; }
-    .hc-cw.is-aberta .hc-cw-cartao { pointer-events: auto; cursor: pointer; transform: translate3d(var(--fx), var(--fy), 0) rotate(var(--fr)); box-shadow: 0 16px 32px rgba(0,0,0,.42); z-index: calc(10 + var(--z)); }
+    .hc-cw.is-aberta .hc-cw-cartao { pointer-events: auto; cursor: pointer; transform: translate3d(var(--fx), var(--fy), 0) rotate(var(--fr)) scale(.9); box-shadow: 0 16px 32px rgba(0,0,0,.42); z-index: calc(10 + var(--z)); }
     .hc-cw.is-aberta .hc-cw-cartao:hover { filter: brightness(1.06); }
     .hc-cw.is-aberta .hc-cw-cartao:hover, .hc-cw.is-aberta .hc-cw-cartao.is-sel {
-      transform: translate3d(calc(var(--fx) * 1.18), calc(var(--fy) - 24px), 0) rotate(calc(var(--fr) * 1.07)) scale(1.025); z-index: 40; }
+      transform: translate3d(calc(var(--fx) * 1.05), calc(var(--fy) - 24px), 0) rotate(var(--fr)) scale(.94); z-index: 40; }
     .hc-cw-cartao:focus-visible { outline: 2px solid rgba(var(--hc-accent-rgb), .9); outline-offset: 2px; }
     .hc-cw-sombra { position: absolute; left: 3px; right: 3px; bottom: 164px; height: 22px; z-index: 14; pointer-events: none;
       background: linear-gradient(180deg, rgba(0,0,0,0) 0%, rgba(0,0,0,.78) 100%); }
@@ -2288,14 +2288,14 @@
        ====================================================================== -->
   <!-- Nuvem (Supabase): biblioteca oficial + configuração do projeto -->
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-  <script src="js/hc-config.js?v=202612082008"></script>
-  <script src="js/hc-core.js?v=202612082008"></script>
-  <script src="js/hc-nuvem.js?v=202612082008"></script>
-  <script src="js/hc-financeiro.js?v=202612082008"></script>
-  <script src="js/hc-cofre.js?v=202612082008"></script>
-  <script src="js/hc-compras.js?v=202612082008"></script>
-  <script src="js/hc-investimentos.js?v=202612082008"></script>
-  <script src="js/hc-inicio.js?v=202612082008"></script>
+  <script src="js/hc-config.js?v=202612082012"></script>
+  <script src="js/hc-core.js?v=202612082012"></script>
+  <script src="js/hc-nuvem.js?v=202612082012"></script>
+  <script src="js/hc-financeiro.js?v=202612082012"></script>
+  <script src="js/hc-cofre.js?v=202612082012"></script>
+  <script src="js/hc-compras.js?v=202612082012"></script>
+  <script src="js/hc-investimentos.js?v=202612082012"></script>
+  <script src="js/hc-inicio.js?v=202612082012"></script>
 
   <!-- ======================================================================
        MOTOR WEBGL + SEQUÊNCIA CINEMATOGRÁFICA DE 6 ATOS + INTERAÇÕES DE UI

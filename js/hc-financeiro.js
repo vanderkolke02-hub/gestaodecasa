@@ -2099,12 +2099,13 @@
     const ordem = itens.filter((x) => x.id !== o.sel).concat(itens.filter((x) => x.id === o.sel));
     const n = ordem.length;
     const passo = n > 1 ? Math.min(24, 66 / (n - 1)) : 0;
-    const passoAng = n > 1 ? Math.min(9.7, 29 / (n - 1)) : 0;
+    // leque mais fechado: os cartões abertos cabem na largura da carteira (não saem do bloco)
+    const passoAng = n > 1 ? Math.min(4.5, 9 / (n - 1)) : 0;
     const cartaoHtml = (x, i) => {
       const f = n > 1 ? i / (n - 1) : 0.5;
       const ang = (i - (n - 1) / 2) * passoAng;
       const topo = i * passo + 4;
-      const topoFinal = n > 1 ? -72 + 80 * Math.pow(f, 1.6) : -60;
+      const topoFinal = n > 1 ? -108 + 58 * Math.pow(f, 1.1) : -60; // escada: todos aparecem acima do bolso
       const vars = `--top:${topo.toFixed(1)}px;--z:${i + 1};--fx:${(ang * 1.93).toFixed(1)}px;--fy:${(topoFinal - topo).toFixed(1)}px;--fr:${ang.toFixed(2)}deg;--c1:${x.c1};--c2:${x.c2}`;
       return `
       <button type="button" class="hc-cw-cartao${x.id === o.sel ? ' is-sel' : ''}" style="${vars}" ${A}="cartao" data-valor="${esc(x.id)}" aria-pressed="${x.id === o.sel}" tabindex="${o.aberta ? 0 : -1}">
