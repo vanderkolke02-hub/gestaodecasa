@@ -685,8 +685,8 @@
 
   /** Cartões que podem receber o pagamento da fatura, o mais provável primeiro (mesmo banco no nome). */
   // Aplicação / resgate no extrato → aporte ou resgate de um investimento (aba Investimentos)
-  const RE_APLICACAO = /aplica|\baplic\b|\bapl\b|caixinha|cofrinho|porquinho|guardad|guardar|\breserva\b|\bcdb\b|\brdb\b|\blci\b|\blca\b|tesouro|invest|poupanca|previdencia|corretora/;
-  const RE_RESGATE = /resgat|\bresg\b|retirad[oa]? (da |de |do )?(caixinha|reserva|poupanca|cofrinho)/;
+  const RE_APLICACAO = /aplica|\baplic\b|\bapl\b|caixinha|cofrinho|porquinho|guardad|guardar|\breserva\b|reservad[oa]|\bcdb\b|\brdb\b|\blci\b|\blca\b|tesouro|invest|poupanca|previdencia|corretora/;
+  const RE_RESGATE = /resgat|\bresg\b|retirad[oa]? (da |de |do )?(caixinha|reserva|poupanca|cofrinho)|dinheiro retirad/;
   const RE_RENDIMENTO = /rendimento|\brend\b|juros|dividendo/;
 
   /** 'aporte' | 'resgate' | null para uma linha do extrato. */
@@ -713,6 +713,100 @@
         + (conta && x.dono === conta.dono ? 0.5 : 0);
     };
     return lista.sort((a, b) => pontos(b) - pontos(a));
+  }
+
+  /**
+   * Nome da caixinha quando o extrato traz ("Dinheiro reservado MEGA DA VIRADA", "Dinheiro retirado Cofrinho da virada",
+   * "Aplicação na caixinha Viagem"). null quando não dá para saber.
+   */
+  const RE_NOME_CAIXINHA = /(?:reservad[oa]|retirad[oa]|guardad[oa]|aplicad[oa]|resgatad[oa]|aplica[cç][aã]o|resgate)\s+(?:(?:n[ao]s?|d[ao]s?|em|para|pra)\s+)?(?:(?:caixinha|porquinho)\s+(?:(?:d[aeo]s?)\s+)?)?(.+)$/i;
+  function nomeCaixinha(descricao) {
+    const m = String(descricao || '').trim().match(RE_NOME_CAIXINHA);
+    if (!m) return null;
+    const nome = m[1].replace(/\s+/g, ' ').trim();
+    if (nome.length < 2 || /^\d/.test(nome) || /^(automatic|programad|cdb|rdb|lci|lca|tesouro)/i.test(util.norm(nome))) return null;
+    // Título bonito: "MEGA DA VIRADA" → "Mega da Virada"
+    return nome.toLowerCase().replace(/(^|\s)(\S)/g, (x, a, b) => a + b.toUpperCase())
+      .replace(/\s(Da|De|Do|Das|Dos|E|Em|Na|No)(?=\s)/g, (x) => x.toLowerCase());
+  }
+  const NOVO_INVEST = 'novo-invest:';
+  /** Investimento já cadastrado com este nome (ou com o nome nas palavras do extrato). */
+  function investimentoPorNome(nome) {
+    const n = util.norm(nome);
+    return store.contasLancaveis(ctx.perfil).find((x) => x.tipo === 'investimento'
+      && (util.norm(x.nome) === n || util.norm((x.invest && x.invest.palavras) || '').split(/\s*[,;]\s*/).includes(n))) || null;
+  }
+  /** Id do investimento da caixinha; cria na aba Investimentos se ainda não existe. */
+  function garantirInvestimento(nome, conta, data) {
+    const ja = investimentoPorNome(nome);
+    if (ja) return ja.id;
+    const novo = store.salvarConta({
+      nome, tipo: 'investimento', dono: conta ? conta.dono : (ctx.perfil === 'casal' ? 'casal' : ctx.perfil), saldoInicial: 0,
+      invest: { produto: 'caixinha', palavras: nome, desde: String(data || util.hoje()).slice(0, 7), rentab: conta ? conta.nome : '' },
+    });
+    criadosAgora.add(novo.id);
+    return novo.id;
+  }
+  // Caixinha criada agora a partir do extrato: se só aparecem retiradas, o dinheiro já estava lá antes.
+  // O saldo inicial cobre isso para o investimento nunca ficar negativo.
+  const criadosAgora = new Set();
+  function acertarSaldoInicial() {
+    criadosAgora.forEach((id) => {
+      const c = store.conta(id);
+      if (!c) return;
+      const saldo = store.saldoConta(id);
+      if (saldo < 0) store.salvarConta(Object.assign({}, c, { saldoInicial: (c.saldoInicial || 0) - saldo }));
+    });
+    criadosAgora.clear();
+  }
+  /** Resolve o destino escolhido na conciliação ("novo-invest:Nome" vira um investimento de verdade). */
+  function destinoReal(destino, conta, data) {
+    if (destino && destino.startsWith(NOVO_INVEST)) return garantirInvestimento(destino.slice(NOVO_INVEST.length), conta, data);
+    return destino;
+  }
+
+  /** Lançamentos já gravados como gasto/entrada que na verdade são caixinha (para mover para Investimentos). */
+  function caixinhasComoGasto() {
+    return store.transacoesVisiveis(ctx.perfil).filter((t) => {
+      if (t.tipo !== 'despesa' && t.tipo !== 'receita') return false;
+      const conta = store.conta(t.contaId);
+      if (!conta || ['cartao', 'investimento', 'beneficio'].includes(conta.tipo)) return false;
+      if (!nomeCaixinha(t.descricao)) return false;
+      return Boolean(movimentoInvest(t.descricao, t.tipo === 'despesa' ? -t.valor : t.valor));
+    });
+  }
+  function moverCaixinhas() {
+    const lista = caixinhasComoGasto();
+    const nomes = new Set();
+    lista.forEach((t) => {
+      const conta = store.conta(t.contaId);
+      const nome = nomeCaixinha(t.descricao);
+      nomes.add(nome);
+      const inv = garantirInvestimento(nome, conta, t.data);
+      const entrada = t.tipo === 'receita'; // resgate: o dinheiro sai da caixinha e volta para a conta
+      store.salvarTransacao(Object.assign({}, t, {
+        tipo: 'transferencia', categoria: null, entidadeId: null,
+        contaId: entrada ? inv : t.contaId, contaDestinoId: entrada ? t.contaId : inv,
+        importConta: t.importRef ? t.contaId : null,
+      }));
+    });
+    acertarSaldoInicial();
+    return { n: lista.length, nomes: [...nomes] };
+  }
+  function htmlAvisoCaixinhas() {
+    const lista = caixinhasComoGasto();
+    if (!lista.length) return '';
+    const nomes = [...new Set(lista.map((t) => nomeCaixinha(t.descricao)))];
+    const listaNomes = nomes.slice(0, 3).join(', ') + (nomes.length > 3 ? ` e mais ${nomes.length - 3}` : '');
+    return `
+      <section class="hc-panel p-4 flex flex-col sm:flex-row sm:items-center gap-3 border border-cyan-300/25">
+        <span class="shrink-0 inline-flex w-10 h-10 items-center justify-center rounded-xl bg-cyan-400/10 text-cyan-300">${ui.icone('cofrinho', 'w-5 h-5')}</span>
+        <div class="min-w-0 flex-1">
+          <p class="text-sm text-white font-medium">${lista.length} movimento${lista.length > 1 ? 's' : ''} de caixinha contado${lista.length > 1 ? 's' : ''} como gasto e entrada</p>
+          <p class="text-xs text-white/55 mt-0.5">${esc(listaNomes)} · dinheiro guardado não é gasto. Movendo, ${nomes.length > 1 ? 'elas aparecem' : 'ela aparece'} na aba Investimentos com o saldo.</p>
+        </div>
+        <button type="button" class="hc-btn hc-btn-primary hc-btn-sm shrink-0" data-acao="mover-caixinhas">Mover para Investimentos</button>
+      </section>`;
   }
 
   function cartoesParaPagamento(conta) {
@@ -789,7 +883,13 @@
         // Aplicação → aporte · resgate → volta para a conta (não é gasto nem receita)
         const mov = movimentoInvest(n.linha.descricao, n.linha.valor);
         const invs = investimentosPara(conta, n.linha.descricao);
-        if (invs.length) {
+        const nomeCx = nomeCaixinha(n.linha.descricao);
+        if (nomeCx) {
+          // Caixinha com nome no extrato: vai para ela (cria na aba Investimentos se ainda não existe)
+          const ja = investimentoPorNome(nomeCx);
+          c.transferencias[n.i] = ja ? ja.id : NOVO_INVEST + nomeCx;
+          c.investir[n.i] = mov;
+        } else if (invs.length) {
           c.transferencias[n.i] = invs[0].id;
           c.investir[n.i] = mov;
         } else {
@@ -1078,7 +1178,7 @@
       c.resultado.novos.forEach((n) => {
         if (!c.selecionados.has(n.i)) return;
         const l = n.linha;
-        const destino = c.transferencias && c.transferencias[n.i];
+        const destino = destinoReal(c.transferencias && c.transferencias[n.i], store.conta(c.contaId), l.data);
         if (destino) {
           // Entrada (resgate, Pix recebido de outra conta sua): o dinheiro veio do destino escolhido
           const entrada = l.valor > 0;
@@ -1122,6 +1222,7 @@
         if (ultimo && !(rec.ultimoMes && rec.ultimoMes >= ultimo)) store.salvarConta(Object.assign({}, conta, { recarga: Object.assign({}, rec, { ultimoMes: ultimo }) }));
       }
     });
+    acertarSaldoInicial(); // caixinhas criadas nesta importação
     const mesFinal = util.mesDe(c.resultado.fim);
     estado.conc = null;
     estado.aba = 'lancamentos';
@@ -1539,6 +1640,7 @@
 
     return `
       <div class="space-y-4">
+        ${htmlAvisoCaixinhas()}
         ${blocoResultado}
         <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">${blocoContas}${blocoCartoes}</div>
         <div class="grid grid-cols-1 xl:grid-cols-3 gap-4">
@@ -1557,6 +1659,7 @@
 
   function htmlAbaLancamentos() {
     return `
+      ${htmlAvisoCaixinhas()}
       ${htmlKpis()}
       <section class="hc-panel p-4 sm:p-5">
         <form id="fin-rapido" class="flex flex-col sm:flex-row gap-2.5" autocomplete="off">
@@ -2242,6 +2345,7 @@
                 ${c.transferencias && c.transferencias[n.i] && c.investir && c.investir[n.i]
                   ? `<label class="w-full sm:w-52"><span class="block text-[10px] text-emerald-300/80 mb-0.5">${c.investir[n.i] === 'aporte' ? 'Aplicação → aporte em' : 'Resgate ← veio de'}</span>
                       <select class="hc-field !py-1.5 !text-xs w-full" data-conc-transf="${n.i}" aria-label="Investimento de ${esc(n.linha.descricao)}">
+                        ${nomeCaixinha(n.linha.descricao) && !investimentoPorNome(nomeCaixinha(n.linha.descricao)) ? opcao(NOVO_INVEST + nomeCaixinha(n.linha.descricao), `Criar caixinha “${nomeCaixinha(n.linha.descricao)}”`, c.transferencias[n.i]) : ''}
                         ${investimentosPara(store.conta(c.contaId), n.linha.descricao).map((x) => opcao(x.id, x.nome, c.transferencias[n.i])).join('')}
                         ${opcao('', 'Não é investimento', c.transferencias[n.i])}
                       </select></label>`
@@ -3347,6 +3451,13 @@
       case 'editar-conta': {
         const c = store.conta(id);
         if (c) abrirConta(c);
+        break;
+      }
+      case 'mover-caixinhas': {
+        const r = moverCaixinhas();
+        if (store.atualizarParciaisMetas) store.atualizarParciaisMetas();
+        if (ctx.toast) ctx.toast(`${r.n} movimento${r.n > 1 ? 's' : ''} movido${r.n > 1 ? 's' : ''} para ${r.nomes.join(', ')} (aba Investimentos)`);
+        render(false);
         break;
       }
       case 'geral-dias': estado.diasGeral = Number(valor) || 14; estado.diaGeral = null; render(false); break;
