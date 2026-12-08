@@ -574,6 +574,37 @@
   }
 
   /** Cartões que podem receber o pagamento da fatura, o mais provável primeiro (mesmo banco no nome). */
+  // Aplicação / resgate no extrato → aporte ou resgate de um investimento (aba Investimentos)
+  const RE_APLICACAO = /aplica|\baplic\b|\bapl\b|caixinha|cofrinho|porquinho|guardad|guardar|\breserva\b|\bcdb\b|\brdb\b|\blci\b|\blca\b|tesouro|invest|poupanca|previdencia|corretora/;
+  const RE_RESGATE = /resgat|\bresg\b|retirad[oa]? (da |de |do )?(caixinha|reserva|poupanca|cofrinho)/;
+  const RE_RENDIMENTO = /rendimento|\brend\b|juros|dividendo/;
+
+  /** 'aporte' | 'resgate' | null para uma linha do extrato. */
+  function movimentoInvest(descricao, valor) {
+    const d = util.norm(descricao);
+    if (valor < 0 && RE_APLICACAO.test(d) && !RE_RESGATE.test(d)) return 'aporte';
+    if (valor > 0 && (RE_RESGATE.test(d) || (RE_APLICACAO.test(d) && !RE_RENDIMENTO.test(d)))) return 'resgate';
+    return null;
+  }
+
+  /** Investimentos que o perfil pode movimentar, o mais provável primeiro. */
+  function investimentosPara(conta, descricao) {
+    const lista = store.contasLancaveis(ctx.perfil).filter((x) => x.tipo === 'investimento');
+    const d = util.norm(descricao || '');
+    const pd = util.palavras(descricao || '');
+    const pc = conta ? util.palavras(conta.nome) : [];
+    const pontos = (x) => {
+      const inv = x.invest || {};
+      const px = util.palavras(`${x.nome} ${inv.palavras || ''}`);
+      const prod = HC.PRODUTOS_INVEST.find((p) => p.id === inv.produto);
+      return px.filter((w) => pd.includes(w)).length * 2
+        + (prod && prod.re.test(d) ? 2 : 0)
+        + px.filter((w) => pc.includes(w)).length
+        + (conta && x.dono === conta.dono ? 0.5 : 0);
+    };
+    return lista.sort((a, b) => pontos(b) - pontos(a));
+  }
+
   function cartoesParaPagamento(conta) {
     const cartoes = store.contasLancaveis(ctx.perfil).filter((x) => x.tipo === 'cartao');
     if (!conta) return cartoes;
@@ -627,6 +658,7 @@
     c.categoriasTocadas = new Set();
     c.dicas = {};
     c.transferencias = {};
+    c.investir = {}; // linha → 'aporte' | 'resgate' (transferência com um investimento)
     c.escopos = {}; // conta pessoal: cada linha pode virar "Casal" (padrão: dono da conta)
     c.trocarRecarga = true; // vale: créditos reais substituem a recarga estimada
     const conta = contaConc;
@@ -639,6 +671,17 @@
       if (pagamento && conta && conta.tipo !== 'cartao' && n.linha.valor < 0 && cartoes.length) {
         // Saída da conta para pagar a fatura → vira transferência para o cartão
         c.transferencias[n.i] = cartoes[0].id;
+        c.selecionados.add(n.i);
+      } else if (conta && !['cartao', 'investimento'].includes(conta.tipo) && movimentoInvest(n.linha.descricao, n.linha.valor)) {
+        // Aplicação → aporte · resgate → volta para a conta (não é gasto nem receita)
+        const mov = movimentoInvest(n.linha.descricao, n.linha.valor);
+        const invs = investimentosPara(conta, n.linha.descricao);
+        if (invs.length) {
+          c.transferencias[n.i] = invs[0].id;
+          c.investir[n.i] = mov;
+        } else {
+          c.dicas[n.i] = `Parece ${mov === 'aporte' ? 'aplicação' : 'resgate'} — cadastre o investimento na aba Investimentos para virar ${mov}.`;
+        }
         c.selecionados.add(n.i);
       } else if (pagamento) {
         c.dicas[n.i] = conta && conta.tipo === 'cartao'
@@ -908,9 +951,10 @@
         const l = n.linha;
         const destino = c.transferencias && c.transferencias[n.i];
         if (destino) {
+          const resgate = c.investir && c.investir[n.i] === 'resgate';
           store.salvarTransacao({
             tipo: 'transferencia', valor: Math.abs(l.valor), data: l.data, descricao: l.descricao,
-            contaId: c.contaId, contaDestinoId: destino, escopo, autor: ctx.perfil,
+            contaId: resgate ? destino : c.contaId, contaDestinoId: resgate ? c.contaId : destino, escopo, autor: ctx.perfil,
             status: 'conciliado', origem: 'importacao', importRef: l.ref || null,
           });
           nNovos += 1;
@@ -1704,7 +1748,13 @@
                     <span class="block text-[11px] text-white/50">${util.fmtData(n.linha.data)}${n.linha.dataCompra && !c.vencimento ? ` · crédito em ${util.fmtData(n.linha.dataCompra)}` : ''}${c.dicas[n.i] ? ` · <span class="text-amber-300">${esc(c.dicas[n.i])}</span>` : ''}</span>
                   </span>
                 </label>
-                ${c.transferencias && c.transferencias[n.i]
+                ${c.transferencias && c.transferencias[n.i] && c.investir && c.investir[n.i]
+                  ? `<label class="w-full sm:w-52"><span class="block text-[10px] text-emerald-300/80 mb-0.5">${c.investir[n.i] === 'aporte' ? 'Aplicação → aporte em' : 'Resgate ← veio de'}</span>
+                      <select class="hc-field !py-1.5 !text-xs w-full" data-conc-transf="${n.i}" aria-label="Investimento de ${esc(n.linha.descricao)}">
+                        ${investimentosPara(store.conta(c.contaId), n.linha.descricao).map((x) => opcao(x.id, x.nome, c.transferencias[n.i])).join('')}
+                        ${opcao('', 'Não é investimento', c.transferencias[n.i])}
+                      </select></label>`
+                  : c.transferencias && c.transferencias[n.i]
                   ? `<label class="w-full sm:w-52"><span class="block text-[10px] text-white/50 mb-0.5">Pagamento da fatura → transferência para</span>
                       <select class="hc-field !py-1.5 !text-xs w-full" data-conc-transf="${n.i}" aria-label="Cartão pago por ${esc(n.linha.descricao)}">
                         ${cartoesParaPagamento(store.conta(c.contaId)).map((x) => opcao(x.id, x.nome, c.transferencias[n.i])).join('')}
@@ -1879,7 +1929,7 @@
   }
 
   /* ---------- Aba: Contas e cadastros ---------- */
-  const ICONE_CONTA = { corrente: 'banco', cartao: 'cartao', poupanca: 'cofrinho', carteira: 'nota', beneficio: 'cartao' };
+  const ICONE_CONTA = { corrente: 'banco', cartao: 'cartao', poupanca: 'cofrinho', carteira: 'nota', beneficio: 'cartao', investimento: 'alvo' };
   const ICONE_ENTIDADE = { casa: 'casa', carro: 'carro', pet: 'pet', pessoa: 'pessoa', projeto: 'pasta', caixinha: 'alvo' };
 
   function htmlAbaCadastros() {
@@ -2937,7 +2987,15 @@
       return;
     }
     if (el.dataset.concTransf !== undefined && estado.conc) {
-      estado.conc.transferencias[Number(el.dataset.concTransf)] = el.value;
+      const i = Number(el.dataset.concTransf);
+      if (!el.value) {
+        // "Não é investimento": volta a ser uma saída/entrada comum com categoria
+        delete estado.conc.transferencias[i];
+        if (estado.conc.investir) delete estado.conc.investir[i];
+        render(false);
+        return;
+      }
+      estado.conc.transferencias[i] = el.value;
       return;
     }
     if (el.dataset.concVenc !== undefined && estado.conc) {

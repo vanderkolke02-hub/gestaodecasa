@@ -264,6 +264,20 @@
     { id: 'poupanca', nome: 'Poupança / reserva' },
     { id: 'carteira', nome: 'Dinheiro / carteira' },
     { id: 'beneficio', nome: 'Vale-refeição / alimentação' },
+    { id: 'investimento', nome: 'Investimento' },
+  ];
+
+  // Tipos de investimento (aba Investimentos). "re" ajuda a achar o investimento certo pelo extrato.
+  const PRODUTOS_INVEST = [
+    { id: 'caixinha', nome: 'Caixinha / conta remunerada', cor: '#22d3ee', re: /caixinha|cofrinho|porquinho|guardad|guardar|reserva|\brdb\b|remunerad/ },
+    { id: 'poupanca', nome: 'Poupança', cor: '#34d399', re: /poupanca/ },
+    { id: 'cdb', nome: 'CDB / LCI / LCA', cor: '#60a5fa', re: /\bcdb\b|\blci\b|\blca\b|\blc\b/ },
+    { id: 'tesouro', nome: 'Tesouro Direto', cor: '#fbbf24', re: /tesouro|\bselic\b|\bipca\b|prefixado/ },
+    { id: 'fundos', nome: 'Fundos', cor: '#a78bfa', re: /\bfundo|\bfic\b|\bfim\b|multimercado/ },
+    { id: 'acoes', nome: 'Ações / FIIs / ETFs', cor: '#f472b6', re: /acoes|\bacao\b|\bfii|\betf|bolsa|corretora|\bb3\b/ },
+    { id: 'previdencia', nome: 'Previdência', cor: '#fb923c', re: /previdencia|\bpgbl\b|\bvgbl\b/ },
+    { id: 'cripto', nome: 'Cripto', cor: '#facc15', re: /cripto|bitcoin|\bbtc\b|\beth\b|binance/ },
+    { id: 'outro', nome: 'Outro', cor: '#94a3b8', re: /$^/ },
   ];
 
   const TIPOS_ENTIDADE = [
@@ -297,6 +311,7 @@
 
   HC.CATEGORIAS = CATEGORIAS;
   HC.TIPOS_CONTA = TIPOS_CONTA;
+  HC.PRODUTOS_INVEST = PRODUTOS_INVEST;
   HC.TIPOS_ENTIDADE = TIPOS_ENTIDADE;
   HC.TIPOS_DOCUMENTO = TIPOS_DOCUMENTO;
   HC.ESCOPOS = ESCOPOS;
@@ -446,6 +461,34 @@
     return { chave: 'ok', dias };
   }
 
+  /** Ajustes de um investimento (rendimento, aporte/resgate de fora das contas) somados até a data. */
+  function somaAjustes(c, ate) {
+    const aj = c && c.invest && Array.isArray(c.invest.ajustes) ? c.invest.ajustes : [];
+    return aj.reduce((s, a) => s + (!ate || a.data <= ate ? Math.round(Number(a.valor) || 0) : 0), 0);
+  }
+
+  function limparInvest(inv) {
+    const i = inv && typeof inv === 'object' ? inv : {};
+    return {
+      produto: PRODUTOS_INVEST.some((p) => p.id === i.produto) ? i.produto : 'outro',
+      meta: Math.max(0, Math.round(Number(i.meta) || 0)),
+      prazo: /^\d{4}-\d{2}$/.test(i.prazo || '') ? i.prazo : null,
+      rentab: String(i.rentab || '').trim().slice(0, 40),
+      palavras: String(i.palavras || '').trim().slice(0, 80),
+      desde: /^\d{4}-\d{2}$/.test(i.desde || '') ? i.desde : util.mesAtual(),
+      ajustes: (Array.isArray(i.ajustes) ? i.ajustes : [])
+        .filter((a) => a && util.validaISO(a.data) && Number(a.valor))
+        .map((a) => ({
+          id: a.id || util.uid('aj'),
+          tipo: ['rendimento', 'aporte', 'resgate'].includes(a.tipo) ? a.tipo : 'rendimento',
+          valor: Math.round(Number(a.valor)),
+          data: a.data,
+          obs: String(a.obs || '').trim().slice(0, 80),
+        }))
+        .sort((a, b) => a.data.localeCompare(b.data)),
+    };
+  }
+
   function upsert(lista, item) {
     const i = lista.findIndex((x) => x.id === item.id);
     if (i > -1) lista[i] = item;
@@ -514,11 +557,33 @@
     conta: (id) => D().contas.find((c) => c.id === id) || null,
     contasVisiveis: (perfil) => D().contas.filter((c) => podeVer(c.dono, perfil)),
     contasLancaveis: (perfil) => D().contas.filter((c) => podeLancar(c.dono, perfil)),
+    investimentos: (perfil) => D().contas.filter((c) => c.tipo === 'investimento' && podeVer(c.dono, perfil)),
+    /** Rendimento (ou aporte/resgate de fora das contas) guardado dentro do investimento. */
+    ajustarInvestimento(contaId, ajuste) {
+      const c = store.conta(contaId);
+      if (!c || c.tipo !== 'investimento') return null;
+      const inv = Object.assign({}, c.invest);
+      inv.ajustes = (inv.ajustes || []).concat([Object.assign({ id: util.uid('aj') }, ajuste)]);
+      return store.salvarConta(Object.assign({}, c, { invest: inv }));
+    },
+    removerAjusteInvestimento(contaId, ajusteId) {
+      const c = store.conta(contaId);
+      if (!c || !c.invest) return;
+      const inv = Object.assign({}, c.invest, { ajustes: (c.invest.ajustes || []).filter((a) => a.id !== ajusteId) });
+      store.salvarConta(Object.assign({}, c, { invest: inv }));
+    },
     usoConta: (id) => D().transacoes.filter((t) => t.contaId === id || t.contaDestinoId === id).length,
     saldoConta(id) {
       const c = store.conta(id);
       if (!c) return 0;
-      return D().transacoes.reduce((s, t) => s + efeitoNaConta(t, id), Number(c.saldoInicial) || 0);
+      return D().transacoes.reduce((s, t) => s + efeitoNaConta(t, id), Number(c.saldoInicial) || 0) + somaAjustes(c);
+    },
+    /** Saldo no fim de um dia (para a evolução dos investimentos). */
+    saldoContaAte(id, dataISO) {
+      const c = store.conta(id);
+      if (!c) return 0;
+      return D().transacoes.reduce((s, t) => s + (t.data <= dataISO ? efeitoNaConta(t, id) : 0), Number(c.saldoInicial) || 0)
+        + somaAjustes(c, dataISO);
     },
     salvarConta(c) {
       const limpo = {
@@ -544,6 +609,7 @@
           ultimoMes: /^\d{4}-\d{2}$/.test(r.ultimoMes || '') ? r.ultimoMes : null,
         };
       }
+      if (limpo.tipo === 'investimento') limpo.invest = limparInvest(c.invest);
       if (c.exemplo) limpo.exemplo = true;
       upsert(D().contas, limpo);
       anotarTodosNomesConta(); // renomeou ou mudou o dono: atualiza o nome guardado nas compras do casal
@@ -772,7 +838,7 @@
         if (t.tipo === 'receita') { entradas += t.valor; qtdEntradas += 1; }
         else if (t.tipo === 'despesa') { saidas += t.valor; qtdSaidas += 1; }
       });
-      const contas = store.contasVisiveis(perfil);
+      const contas = store.contasVisiveis(perfil).filter((c) => c.tipo !== 'investimento'); // investimentos ficam na aba própria
       const saldoContas = contas.reduce((s, c) => s + store.saldoConta(c.id), 0);
       return {
         entradas, saidas, resultado: entradas - saidas, qtdEntradas, qtdSaidas, pendentes,

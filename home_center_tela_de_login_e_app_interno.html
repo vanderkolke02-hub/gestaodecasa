@@ -2143,12 +2143,13 @@
        ====================================================================== -->
   <!-- Nuvem (Supabase): biblioteca oficial + configuração do projeto -->
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-  <script src="js/hc-config.js?v=202612080834"></script>
-  <script src="js/hc-core.js?v=202612080834"></script>
-  <script src="js/hc-nuvem.js?v=202612080834"></script>
-  <script src="js/hc-financeiro.js?v=202612080834"></script>
-  <script src="js/hc-cofre.js?v=202612080834"></script>
-  <script src="js/hc-compras.js?v=202612080834"></script>
+  <script src="js/hc-config.js?v=202612080939"></script>
+  <script src="js/hc-core.js?v=202612080939"></script>
+  <script src="js/hc-nuvem.js?v=202612080939"></script>
+  <script src="js/hc-financeiro.js?v=202612080939"></script>
+  <script src="js/hc-cofre.js?v=202612080939"></script>
+  <script src="js/hc-compras.js?v=202612080939"></script>
+  <script src="js/hc-investimentos.js?v=202612080939"></script>
 
   <!-- ======================================================================
        MOTOR WEBGL + SEQUÊNCIA CINEMATOGRÁFICA DE 6 ATOS + INTERAÇÕES DE UI
@@ -3805,6 +3806,11 @@
           return;
         }
 
+        if (currentModule === 'investimentos' && temDados() && window.HC.investimentos) {
+          window.HC.investimentos.montar(criarContextoModulo());
+          return;
+        }
+
         if (currentModule === 'compras' && temDados() && window.HC.compras) {
           window.HC.compras.montar(criarContextoModulo());
           return;
@@ -3918,12 +3924,12 @@
                     <h3 class="text-sm font-semibold text-white">Módulos Conectados ao Livro-Razão</h3>
                     <p class="text-[11px] text-white/50">Clique em qualquer cartão para explorar a estrutura</p>
                   </div>
-                  <span class="text-[11px] text-white/45">Financeiro, Compras e Cofre ativos · demais em construção</span>
+                  <span class="text-[11px] text-white/45">Financeiro, Investimentos, Compras e Cofre ativos · demais em construção</span>
                 </div>
                 <div class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2.5">
                   ${[
                     { id: 'financeiro', name: 'Financeiro', desc: 'Faturas & conciliação', tag: 'Núcleo' },
-                    { id: 'investimentos', name: 'Investimentos', desc: 'Caixinhas & IA', tag: 'Em breve' },
+                    { id: 'investimentos', name: 'Investimentos', desc: 'Caixinhas & metas', tag: temDados() && H.store.investimentos ? `${H.store.investimentos(designConfig.activeProfile).length} ativos` : 'Novo' },
                     { id: 'compras', name: 'Compras', desc: 'Lista & notas fiscais', tag: temDados() && H.compras ? `${H.compras.pendentes(designConfig.activeProfile)} na lista` : 'Lista' },
                     { id: 'saude', name: 'Saúde & Pet', desc: 'Vacinas & exames', tag: 'Em breve' },
                     { id: 'carros', name: 'Carros', desc: 'km/L & preventiva', tag: 'Em breve' },
