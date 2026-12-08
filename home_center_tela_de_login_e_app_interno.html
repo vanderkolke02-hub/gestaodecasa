@@ -1384,14 +1384,9 @@
     .hc-cw-palco { display: flex; flex-direction: column; align-items: center; padding-top: 14px; transition: padding-top .55s cubic-bezier(.22,1,.36,1); }
     .hc-cw-palco.is-aberta { padding-top: 118px; }
     .hc-cw {
-      position: relative; width: min(344px, 100%); height: 312px; border-radius: 44px; padding: 7px; cursor: pointer;
-      /* moldura em vidro: degradê translúcido na cor do site (glassmorphism) */
-      background:
-        radial-gradient(120% 80% at 0% 0%, rgba(255,255,255,.30) 0%, rgba(255,255,255,0) 55%),
-        linear-gradient(155deg, rgba(var(--hc-accent-rgb),.30) 0%, rgba(255,255,255,.08) 45%, rgba(var(--hc-accent-soft-rgb),.30) 100%);
-      -webkit-backdrop-filter: blur(16px) saturate(150%); backdrop-filter: blur(16px) saturate(150%);
-      border: 1px solid rgba(255,255,255,.26);
-      box-shadow: 0 24px 48px -12px rgba(0,0,0,.5), 0 0 28px -8px rgba(var(--hc-accent-rgb),.45), inset 0 1px 1px rgba(255,255,255,.55), inset 0 -1px 1px rgba(255,255,255,.12);
+      position: relative; width: min(330px, 100%); height: 298px; border-radius: 38px; padding: 0; cursor: pointer;
+      /* sem moldura: só o couro preto */
+      filter: drop-shadow(0 22px 26px rgba(0,0,0,.45));
       transition: transform .35s cubic-bezier(.22,1,.36,1);
     }
     .hc-cw:active { transform: scale(.992); }
@@ -3735,6 +3730,7 @@
       const arcoBase = sidebarEl.querySelector('.hc-arc-base');
       const arcoBrilho = sidebarEl.querySelector('.hc-arc-brilho');
       let arcoRaf = 0;
+      let arcoFocoAnterior = null;
 
       function desenharArco() {
         arcoRaf = 0;
@@ -3764,6 +3760,10 @@
           if (btn.classList.contains('is-active')) dyAtivo = dy;
         });
         navButtons.forEach((b) => b.classList.toggle('is-foco', b === foco));
+        if (foco !== arcoFocoAnterior) {
+          arcoFocoAnterior = foco;
+          if (Date.now() >= arcoIgnorarAte) trocarPeloFoco(70); // rolando: troca assim que o item chega ao centro
+        }
 
         // A linha neon segue o semicírculo pelo centro das pílulas, mas abre um vão em cada ícone
         // (o anel em volta do ícone fecha a volta). Perto do ativo ela acende.
@@ -3808,7 +3808,7 @@
       // Rolar o menu já troca de página: assim que a rolagem assenta num item do centro, ele abre
       let arcoIgnorarAte = 0;   // rolagem feita pelo próprio app (centralizar o ativo) não troca de página
       let arcoTimer = 0;
-      function aoPararArco() {
+      function trocarPeloFoco(espera) {
         clearTimeout(arcoTimer);
         arcoTimer = setTimeout(() => {
           if (Date.now() < arcoIgnorarAte) return;
@@ -3816,14 +3816,13 @@
           if (!foco || !foco.dataset.module || foco.dataset.module === currentModule) return;
           if (document.querySelector('.hc-modal-backdrop')) return;
           renderModule(foco.dataset.module, { manterMenu: true });
-        }, 140);
+        }, espera);
       }
+      const aoPararArco = () => trocarPeloFoco(60);
 
       if (arcoTrilho) {
-        arcoTrilho.addEventListener('scroll', () => {
-          pedirArco();
-          if (Date.now() >= arcoIgnorarAte) aoPararArco();
-        }, { passive: true });
+        // A troca acontece quando um item novo chega ao centro (em desenharArco), sem esperar a rolagem parar
+        arcoTrilho.addEventListener('scroll', pedirArco, { passive: true });
         arcoTrilho.addEventListener('touchend', aoPararArco, { passive: true });
         window.addEventListener('resize', pedirArco);
         if (window.ResizeObserver) {
