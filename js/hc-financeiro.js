@@ -1531,6 +1531,49 @@
     const proximoMes = util.addMeses(mes, 1);
     const parcProx = parcelasDosCartoes(cartoes).filter((p) => p.ultimoMes >= proximoMes).reduce((s, p) => s + p.valor, 0);
     const semVenc = cartoes.filter((c) => !c.vencDia);
+    /* ---- Ao lado da carteira: categorias e maiores compras da fatura (do cartão escolhido ou de todos) ---- */
+    const cartoesSel = estado.cartao && estado.cartao !== 'todos' ? cartoes.filter((c) => c.id === estado.cartao) : cartoes;
+    const nomeSel = cartoesSel.length === 1 && cartoes.length > 1 ? cartoesSel[0].nome : 'todos os cartões';
+    const comprasFat = lancamentosFatura(cartoesSel.map((c) => c.id), mes).filter((t) => t.tipo === 'despesa');
+    const catFat = {};
+    comprasFat.forEach((t) => { catFat[t.categoria] = (catFat[t.categoria] || 0) + t.valor; });
+    const totalFat = Object.values(catFat).reduce((x, v) => x + v, 0);
+    const topFat = Object.entries(catFat).sort((a, b) => b[1] - a[1]).slice(0, 4);
+    const CORES_FAT = ['var(--hc-accent)', '#a78bfa', '#f472b6', '#fbbf24'];
+    const maiores = comprasFat.slice().sort((a, b) => b.valor - a.valor).slice(0, 3);
+    const ladoCartoes = `
+      <div class="min-w-0 flex-1 flex flex-col gap-5">
+        <div>
+          <p class="text-[11px] uppercase tracking-wider text-white/45">Onde vai a fatura · ${esc(nomeSel)}</p>
+          ${topFat.length ? `
+            <div class="hc-geral-fatbar mt-2.5" aria-hidden="true">${topFat.map(([, v], i) => `<span style="flex:${v};background:${CORES_FAT[i]}"></span>`).join('')}${totalFat > topFat.reduce((x, e) => x + e[1], 0) ? `<span style="flex:${totalFat - topFat.reduce((x, e) => x + e[1], 0)};background:rgba(255,255,255,.18)"></span>` : ''}</div>
+            <div class="mt-3 space-y-2">
+              ${topFat.map(([cat, v], i) => `
+                <button type="button" class="w-full flex items-center gap-2.5 text-left text-[12.5px]" data-acao="geral-cat" data-valor="${esc(cat)}">
+                  <span class="w-2.5 h-2.5 rounded-full shrink-0" style="background:${CORES_FAT[i]}"></span>
+                  <span class="text-white/85 truncate flex-1">${esc(store.nomeCategoria(cat))}</span>
+                  <span class="text-[10.5px] text-white/45">${Math.round((v / totalFat) * 100)}%</span>
+                  <span class="hc-money font-semibold text-white w-24 text-right">${brl(v)}</span>
+                </button>`).join('')}
+            </div>` : '<p class="text-xs text-white/50 mt-2">Nenhuma compra na fatura deste mês.</p>'}
+        </div>
+        ${maiores.length ? `
+          <div>
+            <p class="text-[11px] uppercase tracking-wider text-white/45">Maiores compras</p>
+            <div class="mt-2 divide-y divide-white/[0.06]">
+              ${maiores.map((t) => `
+                <div class="flex items-center gap-3 py-2">
+                  <span class="shrink-0 inline-flex w-8 h-8 items-center justify-center rounded-lg bg-white/[0.06] text-white/70">${ui.icone('cartao', 'w-4 h-4')}</span>
+                  <span class="min-w-0 flex-1">
+                    <span class="block text-[12.5px] text-white truncate">${esc(t.descricao)}</span>
+                    <span class="block text-[10.5px] text-white/45 truncate">${util.fmtData(t.dataCompra || t.data).slice(0, 5)} · ${esc(store.nomeCategoria(t.categoria))}${cartoes.length > 1 ? ` · ${esc((store.conta(t.contaId) || {}).nome || '')}` : ''}</span>
+                  </span>
+                  <span class="hc-money text-[12.5px] font-semibold text-white">−${brl(t.valor)}</span>
+                </div>`).join('')}
+            </div>
+          </div>` : ''}
+      </div>`;
+
     const blocoCartoes = `
       <section class="hc-panel p-5 sm:p-6 min-w-0 h-full">
         <div class="flex items-start justify-between gap-2">
@@ -1540,14 +1583,20 @@
           </div>
           <button type="button" class="hc-btn hc-btn-sm" data-acao="aba" data-valor="cartoes">Ver faturas</button>
         </div>
-        ${cartoes.length ? htmlCarteira({
-          cartoes, sel: estado.cartao, aberta: Boolean(estado.carteiraAberta), mes, attr: 'data-acao',
-          fatura: (ids) => Math.max(0, faturaDoMes(ids, mes)),
-        }) : '<p class="text-xs text-white/50 py-4">Nenhum cartão cadastrado.</p>'}
-        <div class="mt-3 flex flex-wrap gap-1.5 justify-center">
-          ${cartoes.map((c) => `<span class="hc-chip">${esc(c.nome)} · ${c.vencDia ? `vence dia ${c.vencDia}` : '<button type="button" class="underline" data-acao="geral-venc" data-id="' + esc(c.id) + '">informar vencimento</button>'}</span>`).join('')}
-        </div>
-        ${semVenc.length ? '<p class="text-[11px] text-white/45 text-center mt-2">Com o dia do vencimento, a fatura aparece no calendário e na previsão.</p>' : ''}
+        ${cartoes.length ? `
+        <div class="mt-4 flex flex-col md:flex-row md:items-start gap-6">
+          <div class="shrink-0 md:w-[330px]">
+            ${htmlCarteira({
+              cartoes, sel: estado.cartao, aberta: Boolean(estado.carteiraAberta), mes, attr: 'data-acao',
+              fatura: (ids) => Math.max(0, faturaDoMes(ids, mes)),
+            })}
+            <div class="mt-3 flex flex-wrap gap-1.5 justify-center">
+              ${cartoes.map((c) => `<span class="hc-chip">${esc(c.nome)} · ${c.vencDia ? `vence dia ${c.vencDia}` : '<button type="button" class="underline" data-acao="geral-venc" data-id="' + esc(c.id) + '">informar vencimento</button>'}</span>`).join('')}
+            </div>
+            ${semVenc.length ? '<p class="text-[11px] text-white/45 text-center mt-2">Com o dia do vencimento, a fatura aparece no calendário e na previsão.</p>' : ''}
+          </div>
+          ${ladoCartoes}
+        </div>` : '<p class="text-xs text-white/50 py-4">Nenhum cartão cadastrado.</p>'}
       </section>`;
 
     /* ---- Próximos dias (7 ou 14) ---- */
@@ -1642,7 +1691,8 @@
       <div class="space-y-4">
         ${htmlAvisoCaixinhas()}
         ${blocoResultado}
-        <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">${blocoContas}${blocoCartoes}</div>
+        ${blocoCartoes}
+        ${blocoContas}
         <div class="grid grid-cols-1 xl:grid-cols-3 gap-4">
           <div class="xl:col-span-2 min-w-0">${blocoCalendario}</div>
           <div class="min-w-0">${blocoTop}</div>
