@@ -27,7 +27,7 @@
     { id: '3m', nome: '3 meses', dias: 91, passo: 3 },
     { id: '1m', nome: '1 mês', dias: 30, passo: 1 },
   ];
-  const estado = { periodo: '6m', cartao: 'todos', carteiraAberta: false };
+  const estado = { periodo: '6m', cartao: 'todos', carteiraAberta: false, banco: null };
   let ctx = null;
   let raiz = null;
   let serie = []; // pontos do gráfico do balanço (para o toque/hover)
@@ -172,17 +172,35 @@
   }
 
   /* ------------------------------------------------------------------------
-     MEUS CARTÕES + ÚLTIMOS LANÇAMENTOS
+     BANCOS (prédio com os bancos em órbita) + CARTÕES (carteira)
      ------------------------------------------------------------------------ */
   function htmlCartoes() {
     const mes = util.mesAtual();
+    const hoje = util.hoje();
+    const F = HC.financeiro;
     const cartoes = store.contasVisiveis(ctx.perfil).filter((c) => c.tipo === 'cartao');
     if (estado.cartao !== 'todos' && !cartoes.some((c) => c.id === estado.cartao)) estado.cartao = 'todos';
-    const F = HC.financeiro;
+    // No pessoal, só as suas contas; as do casal ficam na visão do casal
+    const contas = (store.contasDoPerfil ? store.contasDoPerfil(ctx.perfil) : store.contasVisiveis(ctx.perfil))
+      .filter((c) => !['cartao', 'investimento'].includes(c.tipo));
+    const total = contas.reduce((s, c) => s + store.saldoContaAte(c.id, hoje), 0);
+    const grupos = F && F.gruposBancos ? F.gruposBancos(contas, ctx.perfil, mes, hoje) : [];
+    if (estado.banco && !grupos.some((g) => g.chave === estado.banco)) estado.banco = null;
+    const gSel = grupos.find((g) => g.chave === estado.banco) || null;
+
+    const banco = contas.length && F && F.htmlPalcoBanco
+      ? F.htmlPalcoBanco(grupos, gSel, gSel ? gSel.saldo : total, 'data-ini', 'banco')
+      : `
+      <div class="p-4 rounded-2xl bg-white/[0.03] border border-dashed border-white/[0.12] text-center">
+        <p class="text-xs text-white/70">${ctx.perfil !== 'casal' ? 'Nenhuma conta só sua.' : 'Nenhuma conta do casal.'}</p>
+        <p class="text-[11px] text-white/45 mt-1">${ctx.perfil !== 'casal' ? 'As contas do casal aparecem na visão Casal.' : 'Cadastre em Financeiro → Contas e cadastros.'}</p>
+      </div>`;
+    const comParte = ctx.perfil !== 'casal' && cartoes.some((c) => c.dono === 'casal') && F && F.parteDaFatura;
     const pilha = cartoes.length && F && F.htmlCarteira
       ? F.htmlCarteira({
         cartoes, sel: estado.cartao, aberta: estado.carteiraAberta, mes, attr: 'data-ini', nomePerfil,
         fatura: (ids) => ids.reduce((s, id) => s + faturaDoMes(id, mes), 0),
+        parte: comParte ? (ids) => Math.max(0, F.parteDaFatura(ids, mes, ctx.perfil)) : null,
       })
       : `
       <div class="p-4 rounded-2xl bg-white/[0.03] border border-dashed border-white/[0.12] text-center">
@@ -190,44 +208,23 @@
         <p class="text-[11px] text-white/45 mt-1">Cadastre em Financeiro → Contas e cadastros.</p>
       </div>`;
 
-    const recentes = store.transacoesVisiveis(ctx.perfil)
-      .filter((t) => t.data <= util.hoje())
-      .sort((a, b) => b.data.localeCompare(a.data) || String(b.criadoEm).localeCompare(String(a.criadoEm)))
-      .slice(0, 4);
-    const linha = (t) => {
-      const transf = t.tipo === 'transferencia';
-      const conta = store.conta(t.contaId);
-      const icone = t.tipo === 'receita' ? 'entrada' : transf ? 'transf' : 'saida';
-      const cor = t.tipo === 'receita' ? 'text-emerald-300' : transf ? 'text-white/70' : 'text-white';
-      const sub = transf ? 'Transferência' : store.nomeCategoria(t.categoria);
-      return `
-        <button type="button" class="hc-ini-tx" data-ini="ir" data-valor="financeiro:lancamentos">
-          <span class="hc-ini-tx-ico ${t.tipo === 'receita' ? 'is-entrada' : ''}">${ui.icone(icone, 'w-4 h-4')}</span>
-          <span class="min-w-0 flex-1 text-left">
-            <span class="block text-[13px] font-medium text-white truncate">${esc(t.descricao || sub)}</span>
-            <span class="block text-[11px] text-white/45 truncate">${esc(util.fmtData(t.data).slice(0, 5))} · ${esc(sub)}${conta ? ` · ${esc(conta.nome)}` : ''}</span>
-          </span>
-          <span class="shrink-0 text-right"><span class="hc-money text-[13px] font-semibold ${cor}">${t.tipo === 'receita' ? '+' : transf ? '' : '−'}${brl(t.valor)}</span>${ctx.perfil !== 'casal' && t.escopo === 'casal' && t.tipo === 'despesa' ? `<span class="block text-[10px]" style="color:var(--hc-accent)">sua parte −${brl(store.valorNoPerfil(t, ctx.perfil))}</span>` : ctx.perfil !== 'casal' && t.escopo === 'casal' && t.tipo === 'receita' ? '<span class="block text-[10px] text-white/40">do casal</span>' : ''}</span>
-        </button>`;
-    };
-
     return `
-      <section class="hc-panel hc-ini-cartoes p-5 sm:p-6 min-w-0 flex flex-col">
-        <div class="flex items-center justify-between gap-2">
-          <h2 class="text-sm font-semibold text-white">Meus cartões</h2>
-          ${cartoes.length ? `<span class="text-[11px] text-white/45">${plural(cartoes.length, 'cartão', 'cartões')}</span>` : ''}
-        </div>
-        <div class="mt-2">${pilha}</div>
-        <div class="grid grid-cols-2 gap-2 mt-4">
-          <button type="button" class="hc-btn hc-btn-sm justify-center" data-ini="ir" data-valor="financeiro:lancamentos">${ui.icone('mais', 'w-3.5 h-3.5')} Lançar</button>
-          <button type="button" class="hc-btn hc-btn-accent hc-btn-sm justify-center" data-ini="ir" data-valor="financeiro:cartoes">${ui.icone('cartao', 'w-3.5 h-3.5')} Ver faturas</button>
-        </div>
-        <div class="flex items-center justify-between gap-2 mt-6 mb-1">
-          <h3 class="text-sm font-semibold text-white">Últimos lançamentos</h3>
-          <button type="button" class="text-[11px] text-white/55 hover:text-white" data-ini="ir" data-valor="financeiro:lancamentos">Ver todos</button>
-        </div>
-        <div class="space-y-1.5">
-          ${recentes.length ? recentes.map(linha).join('') : '<p class="text-xs text-white/50 py-3">Nenhum lançamento ainda.</p>'}
+      <section class="hc-panel hc-ini-cartoes p-5 sm:p-6 min-w-0">
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
+          <div class="min-w-0 flex flex-col">
+            <div class="flex items-center justify-between gap-2">
+              <h2 class="text-sm font-semibold text-white">Bancos</h2>
+              <button type="button" class="text-[11px] text-white/55 hover:text-white" data-ini="ir" data-valor="financeiro:geral">${contas.length ? plural(grupos.length, 'banco', 'bancos') + ' · ver' : 'Ver'}</button>
+            </div>
+            <div class="flex-1 flex items-center justify-center mt-2">${banco}</div>
+          </div>
+          <div class="min-w-0 flex flex-col">
+            <div class="flex items-center justify-between gap-2">
+              <h2 class="text-sm font-semibold text-white">Cartões</h2>
+              <button type="button" class="text-[11px] text-white/55 hover:text-white" data-ini="ir" data-valor="financeiro:cartoes">${cartoes.length ? plural(cartoes.length, 'cartão', 'cartões') + ' · faturas' : 'Ver'}</button>
+            </div>
+            <div class="flex-1 flex items-center justify-center mt-2"><div class="w-full max-w-[340px]">${pilha}</div></div>
+          </div>
         </div>
       </section>`;
   }
@@ -483,6 +480,7 @@
         setTimeout(() => { if (estaNaTela()) render(); }, 380);
         break;
       }
+      case 'banco': estado.banco = v && v !== estado.banco ? v : null; render(); break;
       case 'ir': {
         const [modulo, aba] = String(v).split(':');
         if (aba && modulo === 'financeiro' && HC.financeiro && HC.financeiro.abrirAba) HC.financeiro.abrirAba(aba);

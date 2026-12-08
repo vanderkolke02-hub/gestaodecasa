@@ -1535,32 +1535,10 @@
       .reduce((m, t) => (t.data > m ? t.data : m), '');
     const totalContas = contas.reduce((s, c) => s + store.saldoContaAte(c.id, hoje), 0);
     /* ---- Bancos: prédio com o total na fachada e os bancos em órbita; ao lado, o detalhe ---- */
-    const grupos = [];
-    contas.forEach((c) => {
-      const b = bancoDe(c.nome);
-      const chave = b || c.id;
-      let g = grupos.find((x) => x.chave === chave);
-      if (!g) { g = { chave, banco: b, nome: b ? NOME_BANCO[b] : c.nome, contas: [], saldo: 0, ent: 0, sai: 0 }; grupos.push(g); }
-      g.contas.push(c);
-      g.saldo += store.saldoContaAte(c.id, hoje);
-    });
-    store.transacoesVisiveis(ctx.perfil).forEach((t) => {
-      if (!t.data.startsWith(mes) || t.data > hoje || t.status === 'pendente') return;
-      const g = grupos.find((x) => x.contas.some((c) => c.id === t.contaId));
-      if (!g) return;
-      if (t.tipo === 'receita') g.ent += t.valor;
-      else if (t.tipo === 'despesa') g.sai += t.valor;
-    });
-    grupos.sort((a, b) => b.saldo - a.saldo);
+    const grupos = gruposBancos(contas, ctx.perfil, mes, hoje);
     if (estado.bancoGeral && !grupos.some((g) => g.chave === estado.bancoGeral)) estado.bancoGeral = null;
     const gSel = grupos.find((g) => g.chave === estado.bancoGeral) || null;
     const fachada = gSel ? gSel.saldo : totalContas;
-    const nOrb = grupos.length;
-    const orbita = grupos.map((g, i) => {
-      const ang = (360 / Math.max(nOrb, 1)) * i - 90;
-      return `<button type="button" class="hc-banco-orb${gSel && gSel.chave === g.chave ? ' is-sel' : ''}" style="--a:${ang.toFixed(1)}deg" data-acao="geral-banco" data-valor="${esc(g.chave)}" aria-pressed="${Boolean(gSel && gSel.chave === g.chave)}" aria-label="${esc(g.nome)}">
-          <span class="hc-banco-orb-gira">${htmlSeloBanco(g.nome, g.banco)}</span></button>`;
-    }).join('');
     const maxSaldo = Math.max(1, ...grupos.map((g) => Math.abs(g.saldo)));
     const detalhe = gSel ? `
         <div class="flex items-center gap-3">
@@ -1622,30 +1600,7 @@
         </div>
         ${contas.length ? `
         <div class="mt-4 flex flex-col md:flex-row md:items-center gap-6">
-          <div class="hc-banco-palco shrink-0">
-            <div class="hc-banco-anel"></div>
-            <div class="hc-banco-orbita${gSel ? ' is-parada' : ''}">${orbita}</div>
-            <div class="hc-banco-predio" aria-hidden="true">
-              <svg viewBox="0 0 160 150" class="w-full h-full">
-                <defs>
-                  <linearGradient id="hcBancoPedra" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2a2f55"/><stop offset="1" stop-color="#12142e"/></linearGradient>
-                  <linearGradient id="hcBancoBrilho" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="var(--hc-accent)" stop-opacity=".0"/><stop offset=".5" stop-color="var(--hc-accent)" stop-opacity=".9"/><stop offset="1" stop-color="var(--hc-accent)" stop-opacity="0"/></linearGradient>
-                </defs>
-                <path d="M80 6 L150 42 L10 42 Z" fill="url(#hcBancoPedra)" stroke="var(--hc-accent)" stroke-opacity=".55" stroke-width="1.4" stroke-linejoin="round"/>
-                <circle cx="80" cy="29" r="6.5" fill="none" stroke="var(--hc-accent)" stroke-width="1.4"/>
-                <path d="M80 25.5v7M78 27h3.2a1.3 1.3 0 0 1 0 2.6h-2.4a1.3 1.3 0 0 0 0 2.6H82" stroke="var(--hc-accent)" stroke-width="1" fill="none" stroke-linecap="round"/>
-                <rect x="16" y="44" width="128" height="7" rx="1.5" fill="#1d2046" stroke="rgba(255,255,255,.12)"/>
-                ${[26, 50, 74, 98, 122].map((x) => `<rect x="${x}" y="54" width="12" height="62" rx="2" fill="url(#hcBancoPedra)" stroke="rgba(255,255,255,.14)"/><rect x="${x + 2}" y="56" width="2" height="58" fill="rgba(255,255,255,.08)"/>`).join('')}
-                <rect x="12" y="118" width="136" height="8" rx="1.5" fill="#1d2046" stroke="rgba(255,255,255,.12)"/>
-                <rect x="4" y="127" width="152" height="9" rx="2" fill="#15183a" stroke="rgba(255,255,255,.1)"/>
-                <rect x="20" y="44" width="120" height="1.2" fill="url(#hcBancoBrilho)"/>
-              </svg>
-              <div class="hc-banco-placa">
-                <span class="block text-[9.5px] uppercase tracking-wider text-white/55 truncate">${esc(gSel ? gSel.nome : 'Total nos bancos')}</span>
-                <span class="block hc-money text-[15px] font-bold ${fachada < 0 ? 'text-rose-300' : 'text-white'}">${fachada < 0 ? '−' : ''}${brl(Math.abs(fachada))}</span>
-              </div>
-            </div>
-          </div>
+          ${htmlPalcoBanco(grupos, gSel, fachada, 'data-acao', 'geral-banco')}
           <div class="min-w-0 flex-1">${detalhe}</div>
         </div>` : '<p class="text-xs text-white/50 py-4">Nenhuma conta cadastrada.</p>'}
       </section>`;
@@ -1655,48 +1610,7 @@
     const proximoMes = util.addMeses(mes, 1);
     const parcProx = parcelasDosCartoes(cartoes).filter((p) => p.ultimoMes >= proximoMes).reduce((s, p) => s + p.valor, 0);
     const semVenc = cartoes.filter((c) => !c.vencDia);
-    /* ---- Ao lado da carteira: categorias e maiores compras da fatura (do cartão escolhido ou de todos) ---- */
-    const cartoesSel = estado.cartao && estado.cartao !== 'todos' ? cartoes.filter((c) => c.id === estado.cartao) : cartoes;
-    const nomeSel = cartoesSel.length === 1 && cartoes.length > 1 ? cartoesSel[0].nome : 'todos os cartões';
-    const comprasFat = lancamentosFatura(cartoesSel.map((c) => c.id), mes).filter((t) => t.tipo === 'despesa');
-    const catFat = {};
-    comprasFat.forEach((t) => { catFat[t.categoria] = (catFat[t.categoria] || 0) + t.valor; });
-    const totalFat = Object.values(catFat).reduce((x, v) => x + v, 0);
-    const topFat = Object.entries(catFat).sort((a, b) => b[1] - a[1]).slice(0, 4);
-    const CORES_FAT = ['var(--hc-accent)', '#a78bfa', '#f472b6', '#fbbf24'];
-    const maiores = comprasFat.slice().sort((a, b) => b.valor - a.valor).slice(0, 3);
-    const ladoCartoes = `
-      <div class="min-w-0 flex-1 flex flex-col gap-5">
-        <div>
-          <p class="text-[11px] uppercase tracking-wider text-white/45">Onde vai a fatura · ${esc(nomeSel)}</p>
-          ${topFat.length ? `
-            <div class="hc-geral-fatbar mt-2.5" aria-hidden="true">${topFat.map(([, v], i) => `<span style="flex:${v};background:${CORES_FAT[i]}"></span>`).join('')}${totalFat > topFat.reduce((x, e) => x + e[1], 0) ? `<span style="flex:${totalFat - topFat.reduce((x, e) => x + e[1], 0)};background:rgba(255,255,255,.18)"></span>` : ''}</div>
-            <div class="mt-3 space-y-2">
-              ${topFat.map(([cat, v], i) => `
-                <button type="button" class="w-full flex items-center gap-2.5 text-left text-[12.5px]" data-acao="geral-cat" data-valor="${esc(cat)}">
-                  <span class="w-2.5 h-2.5 rounded-full shrink-0" style="background:${CORES_FAT[i]}"></span>
-                  <span class="text-white/85 truncate flex-1">${esc(store.nomeCategoria(cat))}</span>
-                  <span class="text-[10.5px] text-white/45">${Math.round((v / totalFat) * 100)}%</span>
-                  <span class="hc-money font-semibold text-white w-24 text-right">${brl(v)}</span>
-                </button>`).join('')}
-            </div>` : '<p class="text-xs text-white/50 mt-2">Nenhuma compra na fatura deste mês.</p>'}
-        </div>
-        ${maiores.length ? `
-          <div>
-            <p class="text-[11px] uppercase tracking-wider text-white/45">Maiores compras</p>
-            <div class="mt-2 divide-y divide-white/[0.06]">
-              ${maiores.map((t) => `
-                <div class="flex items-center gap-3 py-2">
-                  <span class="shrink-0 inline-flex w-8 h-8 items-center justify-center rounded-lg bg-white/[0.06] text-white/70">${ui.icone('cartao', 'w-4 h-4')}</span>
-                  <span class="min-w-0 flex-1">
-                    <span class="block text-[12.5px] text-white truncate">${esc(t.descricao)}</span>
-                    <span class="block text-[10.5px] text-white/45 truncate">${util.fmtData(t.dataCompra || t.data).slice(0, 5)} · ${esc(store.nomeCategoria(t.categoria))}${cartoes.length > 1 ? ` · ${esc((store.conta(t.contaId) || {}).nome || '')}` : ''}</span>
-                  </span>
-                  <span class="hc-money text-[12.5px] font-semibold text-white">−${brl(t.valor)}</span>
-                </div>`).join('')}
-            </div>
-          </div>` : ''}
-      </div>`;
+    const ladoCartoes = htmlLadoCartoes(cartoes, estado.cartao, mes);
 
     const blocoCartoes = `
       <section class="hc-panel p-5 sm:p-6 min-w-0 h-full">
@@ -2245,11 +2159,114 @@
     if (dica) dica.textContent = dicaDaCarteira(aberta, sel);
   }
 
+  /** Ao lado da carteira: para onde vai a fatura (categorias) e as maiores compras do cartão escolhido ou de todos. */
+  function htmlLadoCartoes(cartoes, sel, mes) {
+    const cartoesSel = sel && sel !== 'todos' ? cartoes.filter((c) => c.id === sel) : cartoes;
+    const nomeSel = cartoesSel.length === 1 && cartoes.length > 1 ? cartoesSel[0].nome : 'todos os cartões';
+    const comprasFat = lancamentosFatura(cartoesSel.map((c) => c.id), mes).filter((t) => t.tipo === 'despesa');
+    const catFat = {};
+    comprasFat.forEach((t) => { catFat[t.categoria] = (catFat[t.categoria] || 0) + t.valor; });
+    const totalFat = Object.values(catFat).reduce((x, v) => x + v, 0);
+    const topFat = Object.entries(catFat).sort((a, b) => b[1] - a[1]).slice(0, 4);
+    const CORES_FAT = ['var(--hc-accent)', '#a78bfa', '#f472b6', '#fbbf24'];
+    const maiores = comprasFat.slice().sort((a, b) => b.valor - a.valor).slice(0, 3);
+    return `
+      <div class="min-w-0 flex-1 flex flex-col gap-5">
+        <div>
+          <p class="text-[11px] uppercase tracking-wider text-white/45">Onde vai a fatura · ${esc(nomeSel)}</p>
+          ${topFat.length ? `
+            <div class="hc-geral-fatbar mt-2.5" aria-hidden="true">${topFat.map(([, v], i) => `<span style="flex:${v};background:${CORES_FAT[i]}"></span>`).join('')}${totalFat > topFat.reduce((x, e) => x + e[1], 0) ? `<span style="flex:${totalFat - topFat.reduce((x, e) => x + e[1], 0)};background:rgba(255,255,255,.18)"></span>` : ''}</div>
+            <div class="mt-3 space-y-2">
+              ${topFat.map(([cat, v], i) => `
+                <button type="button" class="w-full flex items-center gap-2.5 text-left text-[12.5px]" data-acao="geral-cat" data-valor="${esc(cat)}">
+                  <span class="w-2.5 h-2.5 rounded-full shrink-0" style="background:${CORES_FAT[i]}"></span>
+                  <span class="text-white/85 truncate flex-1">${esc(store.nomeCategoria(cat))}</span>
+                  <span class="text-[10.5px] text-white/45">${Math.round((v / totalFat) * 100)}%</span>
+                  <span class="hc-money font-semibold text-white w-24 text-right">${brl(v)}</span>
+                </button>`).join('')}
+            </div>` : '<p class="text-xs text-white/50 mt-2">Nenhuma compra na fatura deste mês.</p>'}
+        </div>
+        ${maiores.length ? `
+          <div>
+            <p class="text-[11px] uppercase tracking-wider text-white/45">Maiores compras</p>
+            <div class="mt-2 divide-y divide-white/[0.06]">
+              ${maiores.map((t) => `
+                <div class="flex items-center gap-3 py-2">
+                  <span class="shrink-0 inline-flex w-8 h-8 items-center justify-center rounded-lg bg-white/[0.06] text-white/70">${ui.icone('cartao', 'w-4 h-4')}</span>
+                  <span class="min-w-0 flex-1">
+                    <span class="block text-[12.5px] text-white truncate">${esc(t.descricao)}</span>
+                    <span class="block text-[10.5px] text-white/45 truncate">${util.fmtData(t.dataCompra || t.data).slice(0, 5)} · ${esc(store.nomeCategoria(t.categoria))}${cartoes.length > 1 ? ` · ${esc((store.conta(t.contaId) || {}).nome || '')}` : ''}</span>
+                  </span>
+                  <span class="hc-money text-[12.5px] font-semibold text-white">−${brl(t.valor)}</span>
+                </div>`).join('')}
+            </div>
+          </div>` : ''}
+      </div>`;
+  }
+
+  /** Contas agrupadas por banco: saldo de hoje e entradas/saídas do mês. */
+  function gruposBancos(contas, perfil, mes, hoje) {
+    const grupos = [];
+    contas.forEach((c) => {
+      const b = bancoDe(c.nome);
+      const chave = b || c.id;
+      let g = grupos.find((x) => x.chave === chave);
+      if (!g) { g = { chave, banco: b, nome: b ? NOME_BANCO[b] : c.nome, contas: [], saldo: 0, ent: 0, sai: 0 }; grupos.push(g); }
+      g.contas.push(c);
+      g.saldo += store.saldoContaAte(c.id, hoje);
+    });
+    store.transacoesVisiveis(perfil).forEach((t) => {
+      if (!t.data.startsWith(mes) || t.data > hoje || t.status === 'pendente') return;
+      const g = grupos.find((x) => x.contas.some((c) => c.id === t.contaId));
+      if (!g) return;
+      if (t.tipo === 'receita') g.ent += t.valor;
+      else if (t.tipo === 'despesa') g.sai += t.valor;
+    });
+    grupos.sort((a, b) => b.saldo - a.saldo);
+    return grupos;
+  }
+
+  /** Prédio do banco com o saldo na fachada e os bancos em órbita (Visão geral e Início). */
+  function htmlPalcoBanco(grupos, gSel, fachada, attr, acao) {
+    const nOrb = grupos.length;
+    const orbita = grupos.map((g, i) => {
+      const ang = (360 / Math.max(nOrb, 1)) * i - 90;
+      return `<button type="button" class="hc-banco-orb${gSel && gSel.chave === g.chave ? ' is-sel' : ''}" style="--a:${ang.toFixed(1)}deg" ${attr}="${acao}" data-valor="${esc(g.chave)}" aria-pressed="${Boolean(gSel && gSel.chave === g.chave)}" aria-label="${esc(g.nome)}">
+          <span class="hc-banco-orb-gira">${htmlSeloBanco(g.nome, g.banco)}</span></button>`;
+    }).join('');
+    return `
+          <div class="hc-banco-palco shrink-0">
+            <div class="hc-banco-anel"></div>
+            <div class="hc-banco-orbita${gSel ? ' is-parada' : ''}">${orbita}</div>
+            <div class="hc-banco-predio" aria-hidden="true">
+              <svg viewBox="0 0 160 150" class="w-full h-full">
+                <defs>
+                  <linearGradient id="hcBancoPedra" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2a2f55"/><stop offset="1" stop-color="#12142e"/></linearGradient>
+                  <linearGradient id="hcBancoBrilho" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="var(--hc-accent)" stop-opacity=".0"/><stop offset=".5" stop-color="var(--hc-accent)" stop-opacity=".9"/><stop offset="1" stop-color="var(--hc-accent)" stop-opacity="0"/></linearGradient>
+                </defs>
+                <path d="M80 6 L150 42 L10 42 Z" fill="url(#hcBancoPedra)" stroke="var(--hc-accent)" stroke-opacity=".55" stroke-width="1.4" stroke-linejoin="round"/>
+                <circle cx="80" cy="29" r="6.5" fill="none" stroke="var(--hc-accent)" stroke-width="1.4"/>
+                <path d="M80 25.5v7M78 27h3.2a1.3 1.3 0 0 1 0 2.6h-2.4a1.3 1.3 0 0 0 0 2.6H82" stroke="var(--hc-accent)" stroke-width="1" fill="none" stroke-linecap="round"/>
+                <rect x="16" y="44" width="128" height="7" rx="1.5" fill="#1d2046" stroke="rgba(255,255,255,.12)"/>
+                ${[26, 50, 74, 98, 122].map((x) => `<rect x="${x}" y="54" width="12" height="62" rx="2" fill="url(#hcBancoPedra)" stroke="rgba(255,255,255,.14)"/><rect x="${x + 2}" y="56" width="2" height="58" fill="rgba(255,255,255,.08)"/>`).join('')}
+                <rect x="12" y="118" width="136" height="8" rx="1.5" fill="#1d2046" stroke="rgba(255,255,255,.12)"/>
+                <rect x="4" y="127" width="152" height="9" rx="2" fill="#15183a" stroke="rgba(255,255,255,.1)"/>
+                <rect x="20" y="44" width="120" height="1.2" fill="url(#hcBancoBrilho)"/>
+              </svg>
+              <div class="hc-banco-placa">
+                <span class="block text-[9.5px] uppercase tracking-wider text-white/55 truncate">${esc(gSel ? gSel.nome : 'Total nos bancos')}</span>
+                <span class="block hc-money text-[15px] font-bold ${fachada < 0 ? 'text-rose-300' : 'text-white'}">${fachada < 0 ? '−' : ''}${brl(Math.abs(fachada))}</span>
+              </div>
+            </div>
+          </div>`;
+  }
+
   /** Sua parte da fatura (pessoal): o que é seu inteiro + a sua parte do que é do casal. */
-  function parteDaFatura(cartaoIds, mes) {
-    const parte = store.parteNoCasal(ctx.perfil);
-    return lancamentosFatura(cartaoIds, mes).reduce((s, t) => {
-      const v = t.escopo === 'casal' ? Math.round(t.valor * parte) : t.escopo === ctx.perfil ? t.valor : 0;
+  function parteDaFatura(cartaoIds, mes, perfil) {
+    const quem = perfil || ctx.perfil;
+    const parte = store.parteNoCasal(quem);
+    return lancamentosFatura(cartaoIds, mes, quem).reduce((s, t) => {
+      const v = t.escopo === 'casal' ? Math.round(t.valor * parte) : t.escopo === quem ? t.valor : 0;
       return s + (t.tipo === 'despesa' ? v : -v);
     }, 0);
   }
@@ -2262,9 +2279,9 @@
   }
 
   /** Lançamentos de fatura (cartões escolhidos, mês de referência). */
-  function lancamentosFatura(cartaoIds, mes) {
+  function lancamentosFatura(cartaoIds, mes, perfil) {
     const ids = new Set(cartaoIds);
-    return store.transacoesVisiveis(ctx.perfil)
+    return store.transacoesVisiveis(perfil || ctx.perfil)
       .filter((t) => ids.has(t.contaId) && t.data.startsWith(mes) && t.tipo !== 'transferencia')
       .sort((a, b) => (b.dataCompra || b.data).localeCompare(a.dataCompra || a.data));
   }
@@ -2331,7 +2348,10 @@
           <h2 class="text-sm font-semibold text-white">Carteira</h2>
           <button type="button" class="hc-btn hc-btn-sm" data-acao="nova-conta">${ui.icone('mais', 'w-3.5 h-3.5')} Novo cartão</button>
         </div>
-        ${carteiraPalco}
+        <div class="mt-2 flex flex-col md:flex-row md:items-start gap-6">
+          <div class="shrink-0 md:w-[340px]">${carteiraPalco}</div>
+          <div class="min-w-0 flex-1 md:pt-3 px-1">${htmlLadoCartoes(cartoes, estado.cartao, mes)}</div>
+        </div>
       </section>`;
 
     const tile = (acao, titulo, valor, nota, cor) => `
@@ -3935,6 +3955,9 @@
     /** Cor do cartão (banco pelo nome) — usada também no Início. */
     corCartao,
     htmlCarteira,
+    gruposBancos,
+    htmlPalcoBanco,
+    parteDaFatura,
     alternarCarteira,
     /** Abre o Financeiro já numa aba (o Início usa para "Ver faturas"). */
     abrirAba(aba) { if (ABAS.some((a) => a.id === aba)) estado.aba = aba; },
