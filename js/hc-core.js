@@ -914,6 +914,57 @@
     },
     pendentes: (perfil) => D().transacoes.filter((t) => t.status === 'pendente' && podeVer(t.escopo, perfil)).length,
 
+    /**
+     * Divisão do casal: quanto dos gastos do casal é de cada um (perfil1 em %, o perfil2 fica com o resto). Padrão 50/50.
+     */
+    parteNoCasal(perfil) {
+      if (perfil === 'casal') return 1;
+      const p1 = Number((D().config.divisaoCasal || {}).perfil1);
+      const pct1 = Number.isFinite(p1) && p1 >= 0 && p1 <= 100 ? p1 : 50;
+      return (perfil === 'perfil1' ? pct1 : 100 - pct1) / 100;
+    },
+    definirDivisaoCasal(pctPerfil1) {
+      const v = Math.max(0, Math.min(100, Math.round(Number(pctPerfil1))));
+      D().config.divisaoCasal = { perfil1: Number.isFinite(v) ? v : 50 };
+      mudou();
+    },
+    /**
+     * Quanto um lançamento conta no resultado do perfil:
+     *  · Casal: só o que é do casal, inteiro.
+     *  · Pessoal: o que é seu, inteiro + a sua parte (50%) dos GASTOS do casal.
+     *    Entradas do casal (ex.: Pix da outra pessoa para a conta do casal) não são entrada sua.
+     */
+    /**
+     * Tipo do lançamento como o perfil enxerga. Na visão do casal, transferência de uma conta pessoal
+     * para uma conta do casal é entrada do casal (aporte de um dos dois); o caminho inverso é saída.
+     */
+    tipoNoPerfil(t, perfil) {
+      if (!t) return null;
+      if (t.tipo !== 'transferencia') return t.tipo;
+      if (perfil !== 'casal') return null;
+      const de = store.conta(t.contaId);
+      const para = store.conta(t.contaDestinoId);
+      const doCasal = (c) => Boolean(c && c.dono === 'casal');
+      const contaDinheiro = (c) => !c || !['investimento', 'cartao'].includes(c.tipo);
+      if (!contaDinheiro(de) || !contaDinheiro(para)) return null; // aplicação e pagamento de fatura não são entrada/saída
+      if (doCasal(para) && !doCasal(de)) return 'receita';
+      if (doCasal(de) && !doCasal(para)) return 'despesa';
+      return null;
+    },
+    valorNoPerfil(t, perfil) {
+      if (!t) return 0;
+      if (t.tipo === 'transferencia') return store.tipoNoPerfil(t, perfil) ? t.valor : 0;
+      if (perfil === 'casal') return t.escopo === 'casal' ? t.valor : 0;
+      if (t.escopo === perfil) return t.valor;
+      if (t.escopo === 'casal' && t.tipo === 'despesa') return Math.round(t.valor * store.parteNoCasal(perfil));
+      return 0;
+    },
+    /** Lançamentos que entram no resultado do perfil (o casal também conta o que cada um transferiu para a conta do casal). */
+    transacoesDoResultado: (perfil) => D().transacoes.filter((t) => podeVer(t.escopo, perfil)
+      || (perfil === 'casal' && t.tipo === 'transferencia' && Boolean(store.tipoNoPerfil(t, 'casal')))),
+    /** Contas que são do perfil (no pessoal, só as suas; as do casal ficam na visão do casal). */
+    contasDoPerfil: (perfil) => D().contas.filter((c) => (perfil === 'casal' ? c.dono === 'casal' : c.dono === perfil)),
+
     resumo(perfil, mes) {
       const d = D();
       let entradas = 0;
@@ -921,14 +972,16 @@
       let qtdEntradas = 0;
       let qtdSaidas = 0;
       let pendentes = 0;
-      d.transacoes.forEach((t) => {
-        if (!podeVer(t.escopo, perfil)) return;
-        if (t.status === 'pendente') pendentes += 1;
+      store.transacoesDoResultado(perfil).forEach((t) => {
+        if (t.status === 'pendente' && podeVer(t.escopo, perfil)) pendentes += 1;
         if (util.mesDe(t.data) !== mes) return;
-        if (t.tipo === 'receita') { entradas += t.valor; qtdEntradas += 1; }
-        else if (t.tipo === 'despesa') { saidas += t.valor; qtdSaidas += 1; }
+        const v = store.valorNoPerfil(t, perfil);
+        if (!v) return;
+        const tipo = store.tipoNoPerfil(t, perfil);
+        if (tipo === 'receita') { entradas += v; qtdEntradas += 1; }
+        else if (tipo === 'despesa') { saidas += v; qtdSaidas += 1; }
       });
-      const contas = store.contasVisiveis(perfil).filter((c) => c.tipo !== 'investimento'); // investimentos ficam na aba própria
+      const contas = store.contasDoPerfil(perfil).filter((c) => c.tipo !== 'investimento' && c.tipo !== 'cartao'); // investimentos ficam na aba própria
       const saldoContas = contas.reduce((s, c) => s + store.saldoConta(c.id), 0);
       return {
         entradas, saidas, resultado: entradas - saidas, qtdEntradas, qtdSaidas, pendentes,

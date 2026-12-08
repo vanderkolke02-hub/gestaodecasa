@@ -64,10 +64,20 @@
   }
 
   function htmlValor(t) {
-    if (t.tipo === 'receita') return `<span class="hc-money font-semibold text-emerald-300">+${brl(t.valor)}</span>`;
+    const pessoalCasal = ctx.perfil !== 'casal' && t.escopo === 'casal';
+    if (t.tipo === 'receita') {
+      return `<span class="hc-money font-semibold ${pessoalCasal ? 'text-emerald-300/50' : 'text-emerald-300'}">+${brl(t.valor)}</span>${pessoalCasal ? '<span class="block text-[10px] text-white/40 text-right">do casal · não é sua</span>' : ''}`;
+    }
     if (t.tipo === 'transferencia') return `<span class="hc-money font-semibold text-white/70">${brl(t.valor)}</span>`;
+    if (pessoalCasal) {
+      return `<span class="hc-money font-semibold text-white/55">−${brl(t.valor)}</span><span class="block text-[10.5px] text-right" style="color:var(--hc-accent)">sua parte <span class="hc-money">−${brl(store.valorNoPerfil(t, ctx.perfil))}</span></span>`;
+    }
     return `<span class="hc-money font-semibold text-white">−${brl(t.valor)}</span>`;
   }
+  /** Quanto o lançamento conta no perfil aberto (casal: inteiro; pessoal: o seu + a sua parte do casal). */
+  const vp = (t) => store.valorNoPerfil(t, ctx.perfil);
+  /** Contas do perfil aberto: no pessoal, só as suas (as do casal aparecem na visão do casal). */
+  const contasDoPerfil = () => store.contasDoPerfil(ctx.perfil);
 
   function htmlValorAssinado(centavos) {
     return centavos < 0
@@ -613,7 +623,7 @@
     { id: 'pan', re: /banco pan\b|bco pan\b/ },
     { id: 'will', re: /will ?bank/ },
   ];
-  // Site de cada banco: a logo oficial vem do ícone do site (se não carregar, fica o selo com a sigla)
+  // Site de cada banco (de onde veio a logo salva em img/bancos; se faltar a imagem, fica o selo com a sigla)
   const SITE_BANCO = {
     santander: 'santander.com.br', inter: 'inter.co', mercadopago: 'mercadopago.com.br', nubank: 'nubank.com.br',
     itau: 'itau.com.br', bradesco: 'bradesco.com.br', caixa: 'caixa.gov.br', bb: 'bb.com.br', c6: 'c6bank.com.br',
@@ -626,7 +636,8 @@
     caixa: 'Caixa', bb: 'Banco do Brasil', c6: 'C6 Bank', picpay: 'PicPay', pagbank: 'PagBank', btg: 'BTG', xp: 'XP',
     sicoob: 'Sicoob', sicredi: 'Sicredi', neon: 'Neon', original: 'Original', banrisul: 'Banrisul', safra: 'Safra', pan: 'Banco Pan', will: 'Will Bank',
   };
-  const logoBanco = (id) => (SITE_BANCO[id] ? `https://www.google.com/s2/favicons?domain=${SITE_BANCO[id]}&sz=128` : null);
+  // Logos salvas no projeto (img/bancos), baixadas do ícone oficial do site de cada banco
+  const logoBanco = (id) => (SITE_BANCO[id] ? `img/bancos/${id}.png` : null);
   const siglaDe = (nome) => (String(nome || '?').replace(/[^\p{L}\p{N} ]/gu, '').split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]).join('') || '?').toUpperCase();
   /** Selo redondo do banco: logo oficial por cima do selo colorido com a sigla. */
   function htmlSeloBanco(nome, bancoId, classe) {
@@ -1432,8 +1443,8 @@
   /** Tudo que entra ou sai daqui até "ate": lançamentos pendentes, faturas e contas fixas previstas. */
   function eventosAte(ate) {
     const hoje = util.hoje();
-    const contas = new Set(store.contasVisiveis(ctx.perfil).filter((c) => !['cartao', 'investimento'].includes(c.tipo)).map((c) => c.id));
-    const cartoes = store.contasVisiveis(ctx.perfil).filter((c) => c.tipo === 'cartao');
+    const contas = new Set(contasDoPerfil().filter((c) => !['cartao', 'investimento'].includes(c.tipo)).map((c) => c.id));
+    const cartoes = contasDoPerfil().filter((c) => c.tipo === 'cartao');
     const ev = [];
     store.transacoesVisiveis(ctx.perfil).forEach((t) => {
       if (t.tipo === 'transferencia' || !contas.has(t.contaId) || t.data < hoje || t.data > ate) return;
@@ -1445,7 +1456,7 @@
       });
     });
     vencimentosCartoes(cartoes).forEach((e) => { if (e.data >= hoje && e.data <= ate) ev.push(e); });
-    contasFixasPrevistas().forEach((e) => { if (e.data >= hoje && e.data <= ate) ev.push(e); });
+    contasFixasPrevistas().forEach((e) => { if (e.data >= hoje && e.data <= ate && (!e.contaId || contas.has(e.contaId))) ev.push(e); });
     return ev.sort((a, b) => a.data.localeCompare(b.data) || (a.tipo === 'entrada' ? -1 : 1));
   }
 
@@ -1454,14 +1465,16 @@
     const mes = util.mesAtual();
     const fimMes = util.ultimoDiaMes(mes);
     const visiveis = store.contasVisiveis(ctx.perfil);
-    const contas = visiveis.filter((c) => !['cartao', 'investimento'].includes(c.tipo));
-    const cartoes = visiveis.filter((c) => c.tipo === 'cartao');
+    const contas = contasDoPerfil().filter((c) => !['cartao', 'investimento'].includes(c.tipo)); // no pessoal, só as suas
+    const cartoes = visiveis.filter((c) => c.tipo === 'cartao'); // cartões do casal aparecem com a sua parte
     const txMes = store.transacoesVisiveis(ctx.perfil).filter((t) => t.data.startsWith(mes) && t.tipo !== 'transferencia');
 
     /* ---- Resultado do mês + previsão para o fim do mês ---- */
-    const ateHoje = txMes.filter((t) => t.data <= hoje);
-    const entradas = ateHoje.filter((t) => t.tipo === 'receita').reduce((s, t) => s + t.valor, 0);
-    const saidas = ateHoje.filter((t) => t.tipo === 'despesa').reduce((s, t) => s + t.valor, 0);
+    // inclui, na visão do casal, o que cada um transferiu da conta pessoal para a conta do casal
+    const ateHoje = store.transacoesDoResultado(ctx.perfil).filter((t) => t.data.startsWith(mes) && t.data <= hoje);
+    const tipoAqui = (t) => store.tipoNoPerfil(t, ctx.perfil);
+    const entradas = ateHoje.filter((t) => tipoAqui(t) === 'receita').reduce((s, t) => s + vp(t), 0);
+    const saidas = ateHoje.filter((t) => tipoAqui(t) === 'despesa').reduce((s, t) => s + vp(t), 0);
     const resultado = entradas - saidas;
     const saldoHoje = contas.reduce((s, c) => s + store.saldoContaAte(c.id, hoje), 0);
     // o que já tem data até hoje já está no saldo; faturas pagas não contam de novo
@@ -1471,7 +1484,7 @@
     const previsto = saldoHoje + vaiEntrar - vaiSair;
     const meta = Number(store.resumo(ctx.perfil, mes).meta) || 0;
     const diasRestantes = Math.max(1, util.diffDias(fimMes, hoje) + 1);
-    const sobraMeta = meta - txMes.filter((t) => t.tipo === 'despesa').reduce((s, t) => s + t.valor, 0);
+    const sobraMeta = meta - txMes.filter((t) => t.tipo === 'despesa').reduce((s, t) => s + vp(t), 0);
     const pctMeta = meta ? Math.min(100, ((meta - sobraMeta) / meta) * 100) : 0;
     const linhaPrev = (rotulo, valor, cor) => `
       <div class="flex items-center justify-between gap-3 py-1.5">
@@ -1483,6 +1496,7 @@
         <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
           <div class="min-w-0">
             <h2 class="text-sm font-medium text-white/70">Resultado de ${esc(util.nomeMes(mes).split(' ')[0].toLowerCase())} até hoje</h2>
+            ${ctx.perfil !== 'casal' ? `<p class="text-[11px] text-white/45">Só o que é seu + ${Math.round(store.parteNoCasal(ctx.perfil) * 100)}% dos gastos do casal · entradas do casal não contam</p>` : ''}
             <div class="hc-money text-2xl sm:text-3xl font-bold tracking-tight mt-1 ${resultado < 0 ? 'text-rose-300' : 'text-white'}">${resultado < 0 ? '−' : resultado > 0 ? '+' : ''}${brl(Math.abs(resultado))}</div>
             <div class="grid grid-cols-2 gap-3 mt-4">
               <div class="p-3 rounded-2xl bg-white/[0.03] border border-white/[0.08]">
@@ -1699,6 +1713,7 @@
             ${htmlCarteira({
               cartoes, sel: estado.cartao, aberta: Boolean(estado.carteiraAberta), mes, attr: 'data-acao',
               fatura: (ids) => Math.max(0, faturaDoMes(ids, mes)),
+              parte: ctx.perfil !== 'casal' && cartoes.some((c) => c.dono === 'casal') ? (ids) => Math.max(0, parteDaFatura(ids, mes)) : null,
             })}
             <div class="mt-3 flex flex-wrap gap-1.5 justify-center">
               ${cartoes.map((c) => `<span class="hc-chip">${esc(c.nome)} · ${c.vencDia ? `vence dia ${c.vencDia}` : '<button type="button" class="underline" data-acao="geral-venc" data-id="' + esc(c.id) + '">informar vencimento</button>'}</span>`).join('')}
@@ -1765,7 +1780,7 @@
     /* ---- Top 5 categorias do mês ---- */
     const anterior = util.addMeses(mes, -1);
     const porCat = (m) => store.transacoesVisiveis(ctx.perfil).filter((t) => t.tipo === 'despesa' && t.data.startsWith(m) && t.data <= util.hoje())
-      .reduce((o, t) => { o[t.categoria] = (o[t.categoria] || 0) + t.valor; return o; }, {});
+      .reduce((o, t) => { const v = vp(t); if (v) o[t.categoria] = (o[t.categoria] || 0) + v; return o; }, {});
     const agora = porCat(mes);
     const antes = porCat(anterior);
     const totalMes = Object.values(agora).reduce((s, v) => s + v, 0);
@@ -1987,7 +2002,9 @@
     lista.forEach((t) => {
       const k = chaveDe(t);
       const g = mapa.get(k) || { chave: k, nome: nomeDe(k), total: 0, qtd: 0, anterior: 0 };
-      g.total += t.valor;
+      const v = vp(t);
+      if (!v) return;
+      g.total += v;
       g.qtd += 1;
       mapa.set(k, g);
     });
@@ -2199,7 +2216,7 @@
                 <span class="hc-cw-saldo">
                   <span class="hc-cw-rotulo block">${esc(escolhido ? escolhido.nome : `Todos os cartões · ${plural(o.cartoes.length, 'cartão', 'cartões')}`)}</span>
                   <span class="hc-cw-valor block hc-money">${esc(vInt)}<small>${esc(vCent)}</small></span>
-                  <span class="hc-cw-sub block">Fatura de ${esc(nomeMesCurto(o.mes))}</span>
+                  <span class="hc-cw-sub block">Fatura de ${esc(nomeMesCurto(o.mes))}${o.parte ? ` · <b style="color:var(--hc-accent)">sua parte <span class="hc-money">${brl(o.parte(escolhido ? [escolhido.id] : o.cartoes.map((c) => c.id)))}</span></b>` : ''}</span>
                 </span>
               </button>
             </div>
@@ -2220,6 +2237,15 @@
     w.querySelectorAll('.hc-cw-cartao').forEach((b) => { b.tabIndex = aberta ? 0 : -1; });
     const dica = w.querySelector('[data-carteira-dica]');
     if (dica) dica.textContent = dicaDaCarteira(aberta, sel);
+  }
+
+  /** Sua parte da fatura (pessoal): o que é seu inteiro + a sua parte do que é do casal. */
+  function parteDaFatura(cartaoIds, mes) {
+    const parte = store.parteNoCasal(ctx.perfil);
+    return lancamentosFatura(cartaoIds, mes).reduce((s, t) => {
+      const v = t.escopo === 'casal' ? Math.round(t.valor * parte) : t.escopo === ctx.perfil ? t.valor : 0;
+      return s + (t.tipo === 'despesa' ? v : -v);
+    }, 0);
   }
 
   function faturaDoMes(cartaoIds, mes) {
@@ -2286,6 +2312,7 @@
     const carteiraPalco = htmlCarteira({
       cartoes, sel: estado.cartao, aberta, mes, attr: 'data-acao',
       fatura: (ids) => Math.max(0, faturaDoMes(ids, mes)),
+      parte: ctx.perfil !== 'casal' && cartoes.some((c) => c.dono === 'casal') ? (ids) => Math.max(0, parteDaFatura(ids, mes)) : null,
       rodape: (dica) => `
             <button type="button" class="hc-icon-btn" data-acao="mes-cartao" data-valor="-1" aria-label="Fatura do mês anterior">${ui.icone('esq', 'w-4 h-4')}</button>
             <span class="hc-cw-ponto"></span>
@@ -2755,6 +2782,22 @@
             <label class="flex-1">
               <span class="hc-label">Limite de saídas por mês (R$)</span>
               <input name="meta" class="hc-field" inputmode="numeric" data-dinheiro autocomplete="off" placeholder="Ex.: 4.500,00" value="${meta ? util.centavosParaTexto(meta) : ''}">
+            </label>
+            <button type="submit" class="hc-btn hc-btn-accent !py-2.5">Salvar</button>
+          </form>
+        </section>
+
+        <section class="hc-panel p-5 sm:p-6">
+          <h2 class="text-sm font-semibold text-white">Divisão dos gastos do casal</h2>
+          <p class="text-[11px] text-white/50 mt-0.5">Na visão pessoal, cada um vê a sua parte dos gastos do casal (cartão, aluguel…). Entradas do casal não contam como entrada pessoal.</p>
+          <form id="fin-divisao-form" class="flex items-end gap-2 mt-4">
+            <label class="flex-1">
+              <span class="hc-label">Parte de ${esc(nomePerfil('perfil1'))} (%)</span>
+              <input name="p1" type="number" min="0" max="100" step="1" class="hc-field" value="${Math.round(store.parteNoCasal('perfil1') * 100)}">
+            </label>
+            <label class="flex-1">
+              <span class="hc-label">Parte de ${esc(nomePerfil('perfil2'))} (%)</span>
+              <input class="hc-field opacity-70" value="${Math.round(store.parteNoCasal('perfil2') * 100)}" disabled>
             </label>
             <button type="submit" class="hc-btn hc-btn-accent !py-2.5">Salvar</button>
           </form>
@@ -3853,6 +3896,13 @@
     const form = e.target;
     if (form.id === 'fin-rapido') { e.preventDefault(); lancarRapido(); return; }
     if (form.id === 'fin-conc-form') { e.preventDefault(); analisarExtrato(form); return; }
+    if (form.id === 'fin-divisao-form') {
+      e.preventDefault();
+      store.definirDivisaoCasal(form.elements.namedItem('p1').value);
+      render(false);
+      ctx.toast(`Divisão salva: ${Math.round(store.parteNoCasal('perfil1') * 100)}% / ${Math.round(store.parteNoCasal('perfil2') * 100)}%.`);
+      return;
+    }
     if (form.id === 'fin-meta-form') {
       e.preventDefault();
       const valor = util.lerValor(form.elements.namedItem('meta').value) || 0;

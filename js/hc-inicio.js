@@ -77,7 +77,8 @@
      BALANÇO GERAL
      ------------------------------------------------------------------------ */
   function htmlBalanco() {
-    const contas = store.contasVisiveis(ctx.perfil);
+    // No pessoal, só o que é seu; as contas do casal ficam na visão do casal
+    const contas = store.contasDoPerfil ? store.contasDoPerfil(ctx.perfil) : store.contasVisiveis(ctx.perfil);
     const hoje = util.hoje();
     const per = PERIODOS.find((p) => p.id === estado.periodo) || PERIODOS[1];
     const datas = [];
@@ -206,7 +207,7 @@
             <span class="block text-[13px] font-medium text-white truncate">${esc(t.descricao || sub)}</span>
             <span class="block text-[11px] text-white/45 truncate">${esc(util.fmtData(t.data).slice(0, 5))} · ${esc(sub)}${conta ? ` · ${esc(conta.nome)}` : ''}</span>
           </span>
-          <span class="hc-money text-[13px] font-semibold shrink-0 ${cor}">${t.tipo === 'receita' ? '+' : transf ? '' : '−'}${brl(t.valor)}</span>
+          <span class="shrink-0 text-right"><span class="hc-money text-[13px] font-semibold ${cor}">${t.tipo === 'receita' ? '+' : transf ? '' : '−'}${brl(t.valor)}</span>${ctx.perfil !== 'casal' && t.escopo === 'casal' && t.tipo === 'despesa' ? `<span class="block text-[10px]" style="color:var(--hc-accent)">sua parte −${brl(store.valorNoPerfil(t, ctx.perfil))}</span>` : ctx.perfil !== 'casal' && t.escopo === 'casal' && t.tipo === 'receita' ? '<span class="block text-[10px] text-white/40">do casal</span>' : ''}</span>
         </button>`;
     };
 
