@@ -690,6 +690,9 @@
         };
       }
       if (limpo.tipo === 'investimento') limpo.invest = limparInvest(c.invest);
+      // Cartão: dia em que a fatura vence (calendário e previsão do Financeiro)
+      const venc = Math.round(Number(c.vencDia) || 0);
+      if (limpo.tipo === 'cartao' && venc >= 1 && venc <= 31) limpo.vencDia = venc;
       if (c.exemplo) limpo.exemplo = true;
       upsert(D().contas, limpo);
       anotarTodosNomesConta(); // renomeou ou mudou o dono: atualiza o nome guardado nas compras do casal

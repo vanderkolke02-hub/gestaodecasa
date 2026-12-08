@@ -1495,6 +1495,21 @@
     .hc-check { width: 16px; height: 16px; accent-color: var(--hc-accent); cursor: pointer; flex-shrink: 0; }
     @media (min-width: 640px) { .hc-conc-linha { flex-wrap: nowrap; } }
 
+    /* ---------- Financeiro → Visão geral ---------- */
+    .hc-geral-linha { display: flex; align-items: center; gap: 10px; width: 100%; padding: 8px; border-radius: 14px; transition: background 0.2s; }
+    .hc-geral-linha:hover { background: rgba(255, 255, 255, 0.04); }
+    .hc-geral-linha.is-previsto { border: 1px dashed rgba(255, 255, 255, 0.14); }
+    .hc-geral-cal { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 6px; }
+    .hc-geral-dia { display: flex; flex-direction: column; align-items: center; gap: 2px; min-height: 74px; padding: 7px 2px; border-radius: 14px; background: rgba(255, 255, 255, 0.03); border: 1px solid rgba(255, 255, 255, 0.07); transition: border-color 0.2s, background 0.2s; }
+    .hc-geral-dia:hover { border-color: rgba(255, 255, 255, 0.2); }
+    .hc-geral-dia.tem { background: rgba(255, 255, 255, 0.055); }
+    .hc-geral-dia.is-hoje { border-color: rgba(var(--hc-accent-rgb), 0.55); box-shadow: inset 0 0 0 1px rgba(var(--hc-accent-rgb), 0.25); }
+    .hc-geral-dia.is-sel { background: rgba(var(--hc-accent-rgb), 0.18); border-color: var(--hc-accent); }
+    .hc-geral-pontos { display: flex; gap: 3px; height: 6px; margin-top: 2px; }
+    .hc-geral-pontos i { width: 6px; height: 6px; border-radius: 50%; display: block; }
+    .hc-geral-pontos i.is-sai { background: #fb7185; box-shadow: 0 0 6px rgba(251, 113, 133, 0.6); }
+    .hc-geral-pontos i.is-entra { background: #34d399; box-shadow: 0 0 6px rgba(52, 211, 153, 0.6); }
+
     /* ---------- Início (painel principal) ---------- */
     .hc-ini { display: grid; gap: 1rem; grid-template-columns: minmax(0, 1fr); grid-template-areas: "a" "b" "c" "d" "e"; }
     .hc-ini-a { grid-area: a; } .hc-ini-b { grid-area: b; } .hc-ini-c { grid-area: c; } .hc-ini-d { grid-area: d; } .hc-ini-e { grid-area: e; }
@@ -2240,14 +2255,14 @@
        ====================================================================== -->
   <!-- Nuvem (Supabase): biblioteca oficial + configuração do projeto -->
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-  <script src="js/hc-config.js?v=2026120814272"></script>
-  <script src="js/hc-core.js?v=2026120814272"></script>
-  <script src="js/hc-nuvem.js?v=2026120814272"></script>
-  <script src="js/hc-financeiro.js?v=2026120814272"></script>
-  <script src="js/hc-cofre.js?v=2026120814272"></script>
-  <script src="js/hc-compras.js?v=2026120814272"></script>
-  <script src="js/hc-investimentos.js?v=2026120814272"></script>
-  <script src="js/hc-inicio.js?v=2026120814272"></script>
+  <script src="js/hc-config.js?v=202612081523"></script>
+  <script src="js/hc-core.js?v=202612081523"></script>
+  <script src="js/hc-nuvem.js?v=202612081523"></script>
+  <script src="js/hc-financeiro.js?v=202612081523"></script>
+  <script src="js/hc-cofre.js?v=202612081523"></script>
+  <script src="js/hc-compras.js?v=202612081523"></script>
+  <script src="js/hc-investimentos.js?v=202612081523"></script>
+  <script src="js/hc-inicio.js?v=202612081523"></script>
 
   <!-- ======================================================================
        MOTOR WEBGL + SEQUÊNCIA CINEMATOGRÁFICA DE 6 ATOS + INTERAÇÕES DE UI

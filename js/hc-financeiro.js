@@ -24,6 +24,7 @@
   const RE_PAGAMENTO_FATURA = /pagamento (de |do |da )?(fatura|cartao)|pgto (de |do )?(fatura|cartao)|pagto (de |do )?(fatura|cartao)|pag (de |do )?(fatura|cartao)|fatura (do |de )?cartao|deb(ito)? aut(omatico|om)?\.? (de |da |do )?(fatura|cartao)|pag(to|amento)? fat( |$)|fat(ura)? (do |de )?cart|pagamento recebido|pagamento efetuado/;
 
   const ABAS = [
+    { id: 'geral', nome: 'Visão geral' },
     { id: 'lancamentos', nome: 'Lançamentos' },
     { id: 'categorias', nome: 'Por categoria' },
     { id: 'cartoes', nome: 'Cartões' },
@@ -34,7 +35,7 @@
 
   // Estado da interface (não é gravado; os dados ficam no HC.store)
   const estado = {
-    aba: 'lancamentos',
+    aba: 'geral',
     mes: util.mesAtual(),
     filtro: filtroVazio(),
     conc: null,
@@ -977,7 +978,9 @@
     if (!datas.length) return;
     const [a, m] = datas[datas.length - 1].split('-').map(Number);
     const prox = m === 12 ? [a + 1, 1] : [a, m + 1];
-    c.vencimento = `${prox[0]}-${String(prox[1]).padStart(2, '0')}-10`;
+    const mesVenc = `${prox[0]}-${String(prox[1]).padStart(2, '0')}`;
+    const dia = Math.min(conta.vencDia || 10, Number(util.ultimoDiaMes(mesVenc).slice(8)));
+    c.vencimento = `${mesVenc}-${String(dia).padStart(2, '0')}`;
     c.vencimentoEstimado = true;
   }
 
@@ -1174,6 +1177,7 @@
     if (estado.aba === 'categorias') return htmlAbaCategorias();
     if (estado.conc) return htmlResultadoConciliacao(); // simulação da importação (aberta pela conta)
     if (estado.aba === 'cartoes') return htmlAbaCartoes();
+    if (estado.aba === 'geral') return htmlAbaGeral();
     if (estado.aba === 'cadastros') return htmlAbaCadastros();
     return htmlAbaLancamentos();
   }
@@ -1230,6 +1234,327 @@
   }
 
   /* ---------- Aba: Lançamentos ---------- */
+  /* ------------------------------------------------------------------------
+     VISÃO GERAL: resultado + previsão, contas, cartões, próximos dias, top 5
+     ------------------------------------------------------------------------ */
+  // Categorias de gasto do dia a dia (não viram "conta fixa" prevista)
+  const NAO_FIXAS = new Set(['mercado', 'alimentacao', 'combustivel', 'transporte', 'compras', 'lazer', 'presentes', 'cuidados', 'outros']);
+  const diaNoMes = (mes, dia) => {
+    const ultimo = Number(util.ultimoDiaMes(mes).slice(8));
+    return `${mes}-${String(Math.min(dia, ultimo)).padStart(2, '0')}`;
+  };
+
+  /**
+   * Contas fixas que se repetem todo mês (aluguel, internet, escola...), achadas no histórico:
+   * mesma descrição em pelo menos 2 dos últimos 3 meses (incluindo o mês passado), no máximo 2 por mês
+   * e valor parecido. A previsão usa o valor e o dia do mês passado. Some quando o lançamento do mês chega.
+   */
+  function contasFixasPrevistas() {
+    const mesAtual = util.mesAtual();
+    const anteriores = [1, 2, 3].map((k) => util.addMeses(mesAtual, -k));
+    const grupos = new Map();
+    store.transacoesVisiveis(ctx.perfil).forEach((t) => {
+      if (t.tipo !== 'despesa' || NAO_FIXAS.has(t.categoria)) return;
+      const conta = store.conta(t.contaId);
+      if (!conta || ['cartao', 'investimento'].includes(conta.tipo)) return; // no cartão entra pela fatura
+      const k = util.chaveDescricao(t.descricao);
+      if (!k) return;
+      const mes = util.mesDe(t.data);
+      if (mes < anteriores[2] || mes > util.addMeses(mesAtual, 1)) return;
+      if (!grupos.has(k)) grupos.set(k, new Map());
+      const g = grupos.get(k);
+      if (!g.has(mes)) g.set(mes, []);
+      g.get(mes).push(t);
+    });
+    const previstas = [];
+    grupos.forEach((porMes) => {
+      const ultimoMes = porMes.get(anteriores[0]);
+      if (!ultimoMes) return;
+      const meses = anteriores.filter((m) => porMes.has(m));
+      if (meses.length < 2 || meses.some((m) => porMes.get(m).length > 2)) return;
+      const valores = meses.map((m) => porMes.get(m).reduce((s, t) => Math.max(s, t.valor), 0));
+      if (Math.max(...valores) > Math.min(...valores) * 1.6) return;
+      const base = ultimoMes.slice().sort((a, b) => b.data.localeCompare(a.data))[0];
+      const dia = Number(base.data.slice(8));
+      [mesAtual, util.addMeses(mesAtual, 1)].forEach((mes) => {
+        if (porMes.has(mes)) return; // já lançada (paga ou pendente) neste mês
+        previstas.push({
+          data: diaNoMes(mes, dia), titulo: base.descricao, valor: base.valor, tipo: 'saida', previsto: true,
+          sub: `Prevista · ${store.nomeCategoria(base.categoria)} · como em ${util.nomeMes(anteriores[0]).split(' ')[0].toLowerCase()}`,
+          icone: 'relogio', contaId: base.contaId,
+        });
+      });
+    });
+    return previstas;
+  }
+
+  /** Fatura que vence num mês (o que foi lançado no cartão com data naquele mês) e se já foi paga. */
+  function vencimentosCartoes(cartoes) {
+    const mesAtual = util.mesAtual();
+    const eventos = [];
+    cartoes.forEach((c) => {
+      if (!c.vencDia) return;
+      [util.addMeses(mesAtual, -1), mesAtual, util.addMeses(mesAtual, 1)].forEach((mes) => {
+        const data = diaNoMes(mes, c.vencDia);
+        const valor = Math.max(0, faturaDoMes([c.id], mes));
+        // pagamento = transferência para o cartão perto do vencimento
+        const pago = store.transacoesVisiveis(ctx.perfil).some((t) => t.tipo === 'transferencia' && t.contaDestinoId === c.id
+          && Math.abs(util.diffDias(t.data, data)) <= 12);
+        if (!valor && mes !== mesAtual) return;
+        eventos.push({ data, titulo: `Fatura ${c.nome}`, sub: pago ? 'Fatura paga' : `Vencimento do cartão · dia ${c.vencDia}`, valor, tipo: 'saida', pago, icone: 'cartao', cartaoId: c.id });
+      });
+    });
+    return eventos;
+  }
+
+  /** Tudo que entra ou sai daqui até "ate": lançamentos pendentes, faturas e contas fixas previstas. */
+  function eventosAte(ate) {
+    const hoje = util.hoje();
+    const contas = new Set(store.contasVisiveis(ctx.perfil).filter((c) => !['cartao', 'investimento'].includes(c.tipo)).map((c) => c.id));
+    const cartoes = store.contasVisiveis(ctx.perfil).filter((c) => c.tipo === 'cartao');
+    const ev = [];
+    store.transacoesVisiveis(ctx.perfil).forEach((t) => {
+      if (t.tipo === 'transferencia' || !contas.has(t.contaId) || t.data < hoje || t.data > ate) return;
+      if (t.status !== 'pendente' && t.data <= hoje) return;
+      ev.push({
+        data: t.data, titulo: t.descricao || store.nomeCategoria(t.categoria), valor: t.valor, tipo: t.tipo === 'receita' ? 'entrada' : 'saida',
+        sub: `${t.origem === 'recarga' ? 'Crédito do vale' : t.tipo === 'receita' ? 'A receber' : 'Conta a pagar'} · ${(store.conta(t.contaId) || {}).nome || ''}`,
+        icone: t.tipo === 'receita' ? 'entrada' : 'recibo', transacaoId: t.id,
+      });
+    });
+    vencimentosCartoes(cartoes).forEach((e) => { if (e.data >= hoje && e.data <= ate) ev.push(e); });
+    contasFixasPrevistas().forEach((e) => { if (e.data >= hoje && e.data <= ate) ev.push(e); });
+    return ev.sort((a, b) => a.data.localeCompare(b.data) || (a.tipo === 'entrada' ? -1 : 1));
+  }
+
+  function htmlAbaGeral() {
+    const hoje = util.hoje();
+    const mes = util.mesAtual();
+    const fimMes = util.ultimoDiaMes(mes);
+    const visiveis = store.contasVisiveis(ctx.perfil);
+    const contas = visiveis.filter((c) => !['cartao', 'investimento'].includes(c.tipo));
+    const cartoes = visiveis.filter((c) => c.tipo === 'cartao');
+    const txMes = store.transacoesVisiveis(ctx.perfil).filter((t) => t.data.startsWith(mes) && t.tipo !== 'transferencia');
+
+    /* ---- Resultado do mês + previsão para o fim do mês ---- */
+    const ateHoje = txMes.filter((t) => t.data <= hoje);
+    const entradas = ateHoje.filter((t) => t.tipo === 'receita').reduce((s, t) => s + t.valor, 0);
+    const saidas = ateHoje.filter((t) => t.tipo === 'despesa').reduce((s, t) => s + t.valor, 0);
+    const resultado = entradas - saidas;
+    const saldoHoje = contas.reduce((s, c) => s + store.saldoContaAte(c.id, hoje), 0);
+    // o que já tem data até hoje já está no saldo; faturas pagas não contam de novo
+    const futuros = eventosAte(fimMes).filter((e) => !e.pago && !(e.transacaoId && e.data <= hoje));
+    const vaiEntrar = futuros.filter((e) => e.tipo === 'entrada').reduce((s, e) => s + e.valor, 0);
+    const vaiSair = futuros.filter((e) => e.tipo === 'saida').reduce((s, e) => s + e.valor, 0);
+    const previsto = saldoHoje + vaiEntrar - vaiSair;
+    const meta = Number(store.resumo(ctx.perfil, mes).meta) || 0;
+    const diasRestantes = Math.max(1, util.diffDias(fimMes, hoje) + 1);
+    const sobraMeta = meta - txMes.filter((t) => t.tipo === 'despesa').reduce((s, t) => s + t.valor, 0);
+    const pctMeta = meta ? Math.min(100, ((meta - sobraMeta) / meta) * 100) : 0;
+    const linhaPrev = (rotulo, valor, cor) => `
+      <div class="flex items-center justify-between gap-3 py-1.5">
+        <span class="text-[12.5px] text-white/60">${rotulo}</span>
+        <span class="hc-money text-[13px] font-semibold ${cor}">${valor}</span>
+      </div>`;
+    const blocoResultado = `
+      <section class="hc-panel p-5 sm:p-6">
+        <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          <div class="min-w-0">
+            <h2 class="text-sm font-medium text-white/70">Resultado de ${esc(util.nomeMes(mes).split(' ')[0].toLowerCase())} até hoje</h2>
+            <div class="hc-money text-2xl sm:text-3xl font-bold tracking-tight mt-1 ${resultado < 0 ? 'text-rose-300' : 'text-white'}">${resultado < 0 ? '−' : resultado > 0 ? '+' : ''}${brl(Math.abs(resultado))}</div>
+            <div class="grid grid-cols-2 gap-3 mt-4">
+              <div class="p-3 rounded-2xl bg-white/[0.03] border border-white/[0.08]">
+                <span class="block text-[11px] text-white/55">Entradas</span>
+                <span class="hc-money block text-[15px] font-semibold text-emerald-300">${brl(entradas)}</span>
+              </div>
+              <div class="p-3 rounded-2xl bg-white/[0.03] border border-white/[0.08]">
+                <span class="block text-[11px] text-white/55">Saídas</span>
+                <span class="hc-money block text-[15px] font-semibold text-white">${brl(saidas)}</span>
+              </div>
+            </div>
+            ${meta ? `
+              <div class="mt-4">
+                <div class="flex items-center justify-between text-[11.5px] text-white/55">
+                  <span>Meta de gastos · <span class="hc-money">${brl(meta)}</span></span>
+                  <span class="font-semibold ${sobraMeta < 0 ? 'text-rose-300' : 'text-white/80'}">${Math.round(pctMeta)}%</span>
+                </div>
+                <div class="hc-progress mt-1.5"><span style="width:${pctMeta.toFixed(1)}%;${sobraMeta < 0 ? 'background:#fb7185' : ''}"></span></div>
+                <p class="text-[11.5px] text-white/55 mt-1.5">${sobraMeta >= 0 ? `Ainda pode gastar <b class="hc-money text-white">${brl(sobraMeta)}</b> · <span class="hc-money">${brl(Math.floor(sobraMeta / diasRestantes))}</span> por dia até o fim do mês` : `Passou <b class="hc-money text-rose-300">${brl(-sobraMeta)}</b> da meta`}</p>
+              </div>` : ''}
+          </div>
+          <div class="min-w-0 lg:border-l lg:border-white/[0.08] lg:pl-6">
+            <h2 class="text-sm font-medium text-white/70">Previsão para ${esc(util.fmtData(fimMes))}</h2>
+            <div class="hc-money text-2xl sm:text-3xl font-bold tracking-tight mt-1 ${previsto < 0 ? 'text-rose-300' : 'hc-accent-text'}">${previsto < 0 ? '−' : ''}${brl(Math.abs(previsto))}</div>
+            <div class="mt-3 divide-y divide-white/[0.06]">
+              ${linhaPrev('Saldo nas contas hoje', `${saldoHoje < 0 ? '−' : ''}${brl(Math.abs(saldoHoje))}`, 'text-white')}
+              ${linhaPrev('Ainda vai entrar', `+${brl(vaiEntrar)}`, 'text-emerald-300')}
+              ${linhaPrev('Ainda vai sair <span class="text-white/40">(contas, faturas e fixas previstas)</span>', `−${brl(vaiSair)}`, 'text-rose-300')}
+            </div>
+          </div>
+        </div>
+      </section>`;
+
+    /* ---- Contas bancárias ---- */
+    const ultimaImport = (id) => store.transacoes().filter((t) => t.origem === 'importacao' && (t.contaId === id || t.contaDestinoId === id))
+      .reduce((m, t) => (t.data > m ? t.data : m), '');
+    const totalContas = contas.reduce((s, c) => s + store.saldoContaAte(c.id, hoje), 0);
+    const blocoContas = `
+      <section class="hc-panel p-5 sm:p-6 min-w-0 h-full">
+        <div class="flex items-start justify-between gap-2">
+          <div>
+            <h2 class="text-sm font-semibold text-white">Contas</h2>
+            <p class="text-[11px] text-white/50">${plural(contas.length, 'conta', 'contas')}</p>
+          </div>
+          <span class="hc-money text-lg font-bold ${totalContas < 0 ? 'text-rose-300' : 'text-white'}">${totalContas < 0 ? '−' : ''}${brl(Math.abs(totalContas))}</span>
+        </div>
+        <div class="mt-3 space-y-1.5">
+          ${contas.length ? contas.map((c) => {
+            const saldo = store.saldoContaAte(c.id, hoje);
+            const imp = ultimaImport(c.id);
+            const dias = imp ? util.diffDias(hoje, imp) : null;
+            return `
+              <button type="button" class="hc-geral-linha" data-acao="editar-conta" data-id="${esc(c.id)}">
+                <span class="hc-row-ico">${ui.icone(ICONE_CONTA[c.tipo] || 'banco')}</span>
+                <span class="min-w-0 flex-1 text-left">
+                  <span class="block text-[13.5px] font-medium text-white truncate">${esc(c.nome)}</span>
+                  <span class="block text-[11px] ${dias !== null && dias > 20 ? 'text-amber-300' : 'text-white/45'} truncate">${esc(nomePerfil(c.dono))} · ${imp ? `extrato até ${esc(util.fmtData(imp).slice(0, 5))}${dias > 20 ? ' · importe de novo' : ''}` : 'sem extrato importado'}</span>
+                </span>
+                <span class="hc-money text-[13.5px] font-semibold shrink-0 ${saldo < 0 ? 'text-rose-300' : 'text-white'}">${saldo < 0 ? '−' : ''}${brl(Math.abs(saldo))}</span>
+              </button>`;
+          }).join('') : '<p class="text-xs text-white/50 py-3">Nenhuma conta cadastrada.</p>'}
+        </div>
+      </section>`;
+
+    /* ---- Cartões (a mesma carteira) ---- */
+    if (estado.cartao !== 'todos' && !cartoes.some((c) => c.id === estado.cartao)) estado.cartao = 'todos';
+    const proximoMes = util.addMeses(mes, 1);
+    const parcProx = parcelasDosCartoes(cartoes).filter((p) => p.ultimoMes >= proximoMes).reduce((s, p) => s + p.valor, 0);
+    const semVenc = cartoes.filter((c) => !c.vencDia);
+    const blocoCartoes = `
+      <section class="hc-panel p-5 sm:p-6 min-w-0 h-full">
+        <div class="flex items-start justify-between gap-2">
+          <div>
+            <h2 class="text-sm font-semibold text-white">Cartões</h2>
+            <p class="text-[11px] text-white/50">${plural(cartoes.length, 'cartão', 'cartões')}${parcProx ? ` · <span class="hc-money">${brl(parcProx)}</span> em parcelas em ${esc(util.nomeMes(proximoMes).split(' ')[0].toLowerCase())}` : ''}</p>
+          </div>
+          <button type="button" class="hc-btn hc-btn-sm" data-acao="aba" data-valor="cartoes">Ver faturas</button>
+        </div>
+        ${cartoes.length ? htmlCarteira({
+          cartoes, sel: estado.cartao, aberta: Boolean(estado.carteiraAberta), mes, attr: 'data-acao',
+          fatura: (ids) => Math.max(0, faturaDoMes(ids, mes)),
+        }) : '<p class="text-xs text-white/50 py-4">Nenhum cartão cadastrado.</p>'}
+        <div class="mt-3 flex flex-wrap gap-1.5 justify-center">
+          ${cartoes.map((c) => `<span class="hc-chip">${esc(c.nome)} · ${c.vencDia ? `vence dia ${c.vencDia}` : '<button type="button" class="underline" data-acao="geral-venc" data-id="' + esc(c.id) + '">informar vencimento</button>'}</span>`).join('')}
+        </div>
+        ${semVenc.length ? '<p class="text-[11px] text-white/45 text-center mt-2">Com o dia do vencimento, a fatura aparece no calendário e na previsão.</p>' : ''}
+      </section>`;
+
+    /* ---- Próximos dias (7 ou 14) ---- */
+    const nDias = estado.diasGeral || 14;
+    const ate = util.addDias(hoje, nDias - 1);
+    const eventos = eventosAte(ate);
+    const dias = Array.from({ length: nDias }, (_, i) => util.addDias(hoje, i));
+    const sel = estado.diaGeral && dias.includes(estado.diaGeral) ? estado.diaGeral : null;
+    const lista = sel ? eventos.filter((e) => e.data === sel) : eventos;
+    const semanas = ['dom', 'seg', 'ter', 'qua', 'qui', 'sex', 'sáb'];
+    const blocoCalendario = `
+      <section class="hc-panel p-5 sm:p-6 min-w-0 h-full">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 class="text-sm font-semibold text-white">Próximos ${nDias} dias</h2>
+            <p class="text-[11px] text-white/50">Contas a pagar, faturas, créditos e contas fixas previstas</p>
+          </div>
+          <div class="hc-ini-periodos">
+            ${[7, 14].map((n) => `<button type="button" class="${n === nDias ? 'is-on' : ''}" data-acao="geral-dias" data-valor="${n}">${n} dias</button>`).join('')}
+          </div>
+        </div>
+        <div class="hc-geral-cal mt-4">
+          ${dias.map((d) => {
+            const doDia = eventos.filter((e) => e.data === d && !e.pago);
+            const sai = doDia.filter((e) => e.tipo === 'saida').reduce((s, e) => s + e.valor, 0);
+            const entra = doDia.filter((e) => e.tipo === 'entrada').reduce((s, e) => s + e.valor, 0);
+            const dt = util.dataDe(d);
+            return `
+              <button type="button" class="hc-geral-dia${d === hoje ? ' is-hoje' : ''}${d === sel ? ' is-sel' : ''}${doDia.length ? ' tem' : ''}" data-acao="geral-dia" data-valor="${d}" aria-label="${esc(util.fmtData(d))}${doDia.length ? `: ${doDia.length} itens` : ''}">
+                <span class="text-[10px] uppercase tracking-wide text-white/45">${semanas[dt.getDay()]}</span>
+                <span class="text-[15px] font-bold text-white leading-tight">${dt.getDate()}</span>
+                <span class="hc-geral-pontos">${sai ? '<i class="is-sai"></i>' : ''}${entra ? '<i class="is-entra"></i>' : ''}</span>
+                ${sai ? `<span class="hc-money text-[9.5px] text-rose-200/90 leading-none">${esc(curtoBrl(sai))}</span>` : ''}
+              </button>`;
+          }).join('')}
+        </div>
+        <div class="mt-4">
+          <div class="flex items-center justify-between gap-2 mb-1">
+            <h3 class="text-[12.5px] font-semibold text-white/80">${sel ? esc(util.fmtData(sel)) : 'Tudo no período'}</h3>
+            ${sel ? '<button type="button" class="text-[11px] text-white/55 hover:text-white" data-acao="geral-dia" data-valor="">Ver todos</button>' : ''}
+          </div>
+          <div class="space-y-1">
+            ${lista.length ? lista.map((e) => `
+              <button type="button" class="hc-geral-linha${e.previsto ? ' is-previsto' : ''}${e.pago ? ' opacity-50' : ''}" data-acao="${e.cartaoId ? 'aba' : 'aba'}" data-valor="${e.cartaoId ? 'cartoes' : 'lancamentos'}">
+                <span class="hc-row-ico ${e.tipo === 'entrada' ? 'text-emerald-300' : ''}">${ui.icone(e.icone)}</span>
+                <span class="min-w-0 flex-1 text-left">
+                  <span class="block text-[13px] font-medium text-white truncate">${esc(e.titulo)}</span>
+                  <span class="block text-[11px] text-white/45 truncate">${esc(util.fmtData(e.data).slice(0, 5))} · ${esc(e.sub)}</span>
+                </span>
+                <span class="hc-money text-[13px] font-semibold shrink-0 ${e.tipo === 'entrada' ? 'text-emerald-300' : 'text-white'}">${e.previsto ? '~' : ''}${e.tipo === 'entrada' ? '+' : '−'}${brl(e.valor)}</span>
+              </button>`).join('') : `<p class="text-xs text-white/50 py-3">${sel ? 'Nada neste dia.' : 'Nada para pagar ou receber nesses dias.'}</p>`}
+          </div>
+        </div>
+      </section>`;
+
+    /* ---- Top 5 categorias do mês ---- */
+    const anterior = util.addMeses(mes, -1);
+    const porCat = (m) => store.transacoesVisiveis(ctx.perfil).filter((t) => t.tipo === 'despesa' && t.data.startsWith(m) && t.data <= util.hoje())
+      .reduce((o, t) => { o[t.categoria] = (o[t.categoria] || 0) + t.valor; return o; }, {});
+    const agora = porCat(mes);
+    const antes = porCat(anterior);
+    const totalMes = Object.values(agora).reduce((s, v) => s + v, 0);
+    const top = Object.entries(agora).sort((a, b) => b[1] - a[1]).slice(0, 5);
+    const maxCat = top.length ? top[0][1] : 1;
+    const blocoTop = `
+      <section class="hc-panel p-5 sm:p-6 min-w-0 h-full">
+        <h2 class="text-sm font-semibold text-white">Onde mais gastamos</h2>
+        <p class="text-[11px] text-white/50">Top 5 categorias de ${esc(util.nomeMes(mes).split(' ')[0].toLowerCase())} · comparado a ${esc(util.nomeMes(anterior).split(' ')[0].toLowerCase())}</p>
+        <div class="mt-4 space-y-3">
+          ${top.length ? top.map(([cat, v]) => {
+            const a = antes[cat] || 0;
+            const dif = a ? Math.round(((v - a) / a) * 100) : null;
+            return `
+              <button type="button" class="block w-full text-left" data-acao="geral-cat" data-valor="${esc(cat)}">
+                <span class="flex items-center justify-between gap-2 text-[12.5px]">
+                  <span class="text-white truncate">${esc(store.nomeCategoria(cat))}</span>
+                  <span class="shrink-0 flex items-center gap-2">
+                    ${dif !== null && dif !== 0 ? `<span class="text-[10.5px] font-semibold ${dif > 0 ? 'text-rose-300' : 'text-emerald-300'}">${dif > 0 ? '↑' : '↓'}${Math.abs(dif)}%</span>` : ''}
+                    <span class="hc-money font-semibold text-white">${brl(v)}</span>
+                  </span>
+                </span>
+                <span class="flex items-center gap-2 mt-1.5">
+                  <span class="hc-progress flex-1"><span style="width:${((v / maxCat) * 100).toFixed(1)}%"></span></span>
+                  <span class="text-[10.5px] text-white/45 w-8 text-right">${totalMes ? Math.round((v / totalMes) * 100) : 0}%</span>
+                </span>
+              </button>`;
+          }).join('') : '<p class="text-xs text-white/50 py-3">Nenhum gasto neste mês ainda.</p>'}
+        </div>
+      </section>`;
+
+    return `
+      <div class="space-y-4">
+        ${blocoResultado}
+        <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">${blocoContas}${blocoCartoes}</div>
+        <div class="grid grid-cols-1 xl:grid-cols-3 gap-4">
+          <div class="xl:col-span-2 min-w-0">${blocoCalendario}</div>
+          <div class="min-w-0">${blocoTop}</div>
+        </div>
+      </div>`;
+  }
+
+  /** R$ 1,2 mil · R$ 350 (cabe na célula do calendário). */
+  function curtoBrl(c) {
+    const v = c / 100;
+    if (v >= 1000) return `${(v / 1000).toLocaleString('pt-BR', { maximumFractionDigits: 1 })} mil`;
+    return `${Math.round(v)}`;
+  }
+
   function htmlAbaLancamentos() {
     return `
       ${htmlKpis()}
@@ -2669,6 +2994,11 @@
           <input class="hc-field" name="saldo" inputmode="numeric" data-dinheiro autocomplete="off" placeholder="0,00" value="${esc(saldoTexto)}">
           <span class="block text-[11px] text-white/45 mt-1.5">Saldo no dia em que você começou a usar o Home Center. Para cartão, deixe 0 (ou informe a fatura em aberto como negativo).</span>
         </label>
+        <label class="block" data-so-cartao>
+          <span class="hc-label">Dia do vencimento da fatura</span>
+          <input class="hc-field" name="vencDia" type="number" min="1" max="31" inputmode="numeric" placeholder="Ex.: 10" value="${c.vencDia ? esc(c.vencDia) : ''}">
+          <span class="block text-[11px] text-white/45 mt-1.5">Aparece no calendário da Visão geral e entra na previsão do mês.</span>
+        </label>
         <fieldset class="space-y-3 p-3.5 rounded-2xl bg-white/[0.03] border border-white/[0.08]" data-so-vale>
           <legend class="hc-label px-1">Recarga mensal do vale</legend>
           ${ui.segmentado({ nome: 'recModo', valor: rec.modo, cheio: true, rotulo: 'Recarga mensal', opcoes: [['nao', 'Não'], ['fixo', 'Fixo'], ['diario', 'Por dia'], ['misto', 'Fixo + dia']] })}
@@ -2738,6 +3068,7 @@
         const atualizarVale = () => {
           const ehVale = campo('tipo').value === 'beneficio';
           form.querySelector('[data-so-vale]').classList.toggle('hidden', !ehVale);
+          form.querySelector('[data-so-cartao]').classList.toggle('hidden', campo('tipo').value !== 'cartao');
           const r = lerRecarga();
           form.querySelector('[data-rec-campos]').classList.toggle('hidden', r.modo === 'nao');
           const porDia = r.modo === 'diario' || r.modo === 'misto';
@@ -2825,6 +3156,7 @@
             dono: form.elements.namedItem('dono').value,
             saldoInicial: util.lerValor(form.elements.namedItem('saldo').value) || 0,
             recarga,
+            vencDia: Number(form.elements.namedItem('vencDia').value) || null,
           }));
           let novas = 0;
           store.emLote(() => { lancarAgora.forEach((ref) => { if (store.lancarRecarga(salva, ref)) novas += 1; }); });
@@ -3017,6 +3349,20 @@
         if (c) abrirConta(c);
         break;
       }
+      case 'geral-dias': estado.diasGeral = Number(valor) || 14; estado.diaGeral = null; render(false); break;
+      case 'geral-dia': estado.diaGeral = valor && valor !== estado.diaGeral ? valor : null; render(false); break;
+      case 'geral-cat':
+        estado.filtro = Object.assign(filtroVazio(), { categoria: valor });
+        estado.mes = util.mesAtual();
+        estado.aba = 'lancamentos';
+        render(false);
+        ctx.viewport.scrollTop = 0;
+        break;
+      case 'geral-venc': {
+        const c = store.conta(id);
+        if (c) abrirFormConta(c);
+        break;
+      }
       case 'cartao': {
         // tocar no mesmo cartão volta para todos; a carteira continua aberta
         const novo = valor && valor !== estado.cartao ? valor : 'todos';
@@ -3025,7 +3371,7 @@
           w.querySelectorAll('.hc-cw-cartao').forEach((b) => b.classList.toggle('is-sel', b.dataset.valor === novo));
         }
         estado.cartao = novo;
-        setTimeout(() => { if (estado.aba === 'cartoes') render(false); }, 380);
+        setTimeout(() => { if (['cartoes', 'geral'].includes(estado.aba)) render(false); }, 380);
         break;
       }
       case 'carteira': {
