@@ -2155,6 +2155,14 @@
             <span class="hc-accent-text">${ui.icone('upload', 'w-6 h-6')}</span>
             <span class="text-sm font-semibold text-white max-w-full truncate px-2" data-nome-arquivo>Escolher arquivo</span>
           </label>
+          <div class="hc-carregando hidden" data-carregando role="status" aria-live="polite">
+            <span class="hc-spinner" aria-hidden="true"></span>
+            <span class="min-w-0 flex-1">
+              <span class="block text-sm font-semibold text-white" data-carregando-msg>Abrindo o arquivo…</span>
+              <span class="block text-[11px] text-white/55" data-carregando-sub></span>
+              <span class="hc-barra-ind mt-2" aria-hidden="true"><span></span></span>
+            </span>
+          </div>
           <details>
             <summary class="text-xs text-white/60 cursor-pointer select-none">Ou cole o conteúdo do CSV</summary>
             <textarea name="colar" rows="4" class="hc-field hc-mono mt-2" placeholder="data;descrição;valor&#10;05/11/2026;SUPERMERCADO X;-236,40"></textarea>
@@ -2176,9 +2184,37 @@
       corpo,
       aoMontar: (painel, fechar) => {
         const form = painel.querySelector('[data-importar]');
+        // Tela de carregamento: o PDF vai para a IA e pode levar alguns segundos (às vezes quase 1 minuto)
+        const caixa = form.querySelector('[data-carregando]');
+        let relogio = null;
+        const carregando = (ligar, pdf) => {
+          clearInterval(relogio);
+          caixa.classList.toggle('hidden', !ligar);
+          form.querySelector('[data-dropzone]').classList.toggle('hidden', ligar);
+          form.querySelectorAll('button, textarea, input').forEach((el) => { el.disabled = ligar; });
+          if (!ligar) return;
+          const inicio = Date.now();
+          const etapas = pdf
+            ? [[0, 'Enviando o PDF…'], [3, 'A IA está lendo a fatura…'], [20, 'Ainda lendo — faturas grandes demoram mais…'], [45, 'Quase lá: organizando os lançamentos…']]
+            : [[0, 'Lendo o arquivo…'], [1, 'Conferindo com os lançamentos…']];
+          const tick = () => {
+            const seg = Math.round((Date.now() - inicio) / 1000);
+            const etapa = etapas.filter(([t]) => seg >= t).pop();
+            form.querySelector('[data-carregando-msg]').textContent = etapa[1];
+            form.querySelector('[data-carregando-sub]').textContent = pdf ? `${seg}s · costuma levar de 10 a 40 segundos. Pode deixar esta tela aberta.` : `${seg}s`;
+          };
+          tick();
+          relogio = setInterval(tick, 1000);
+        };
         const simular = async () => {
-          await analisarExtrato(form);
-          if (estado.conc) fechar();
+          const arq = form.elements.namedItem('arquivo').files[0];
+          carregando(true, Boolean(arq && (/\.pdf$/i.test(arq.name) || arq.type === 'application/pdf')));
+          try {
+            await analisarExtrato(form);
+          } finally {
+            carregando(false);
+          }
+          if (estado.conc) { fechar(); ctx.toast('Pronto! Confira a simulação antes de aplicar.'); }
         };
         form.addEventListener('submit', (e) => { e.preventDefault(); simular(); });
         const arquivo = form.elements.namedItem('arquivo');
