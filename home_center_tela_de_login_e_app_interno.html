@@ -652,7 +652,7 @@
     /* Barra lateral em ARCO: os itens correm por um semicírculo fino à esquerda.
        O item do meio fica em destaque; rolando, os itens passam pela curva. */
     .hc-sidebar {
-      --arc-pill: 46px;
+      --arc-pill: 42px;
       --arc-gap: 58px;
       position: relative;
       width: 252px;
@@ -721,16 +721,23 @@
       -webkit-mask-image: linear-gradient(180deg, transparent 0%, #000 16%, #000 84%, transparent 100%);
       mask-image: linear-gradient(180deg, transparent 0%, #000 16%, #000 84%, transparent 100%);
     }
+    /* Linha neon do semicírculo: passa entre os ícones e contorna cada um (não risca o ícone) */
     .hc-arc-linha path {
       fill: none;
-      stroke: rgba(255, 255, 255, 0.16);
-      stroke-width: 1.2;
+      stroke: rgba(var(--hc-accent-rgb), 0.42);
+      stroke-width: 1.4;
+      stroke-linecap: round;
+      filter: drop-shadow(0 0 4px rgba(var(--hc-accent-rgb), calc(0.55 * var(--hc-glow-intensity))));
     }
     .hc-arc-linha .hc-arc-brilho {
       stroke: var(--hc-accent);
-      stroke-width: 2;
-      stroke-linecap: round;
-      filter: drop-shadow(0 0 6px rgba(var(--hc-accent-rgb), calc(0.9 * var(--hc-glow-intensity))));
+      stroke-width: 2.2;
+      filter: drop-shadow(0 0 7px rgba(var(--hc-accent-rgb), calc(0.95 * var(--hc-glow-intensity))));
+    }
+    @keyframes hcArcGiro { to { transform: rotate(360deg); } }
+    @keyframes hcArcPulso {
+      0% { transform: scale(1); opacity: 0.55; }
+      100% { transform: scale(1.45); opacity: 0; }
     }
     .hc-arc-trilho {
       position: absolute;
@@ -766,7 +773,7 @@
     .hc-nav-item .nav-pill {
       position: relative;
       width: var(--arc-pill);
-      height: 38px;
+      height: var(--arc-pill);
       flex-shrink: 0;
       border-radius: 9999px;
       display: flex;
@@ -776,7 +783,41 @@
       border: 1px solid rgba(255, 255, 255, 0.12);
       backdrop-filter: blur(8px);
       -webkit-backdrop-filter: blur(8px);
-      transition: background 0.28s ease, border-color 0.28s ease, box-shadow 0.28s ease, color 0.25s ease;
+      transition: background 0.28s ease, border-color 0.28s ease, box-shadow 0.28s ease, color 0.25s ease, transform 0.35s cubic-bezier(0.34, 1.56, 0.64, 1);
+    }
+    /* A "volta" da linha em cada ícone */
+    .hc-nav-item .nav-pill::before {
+      content: '';
+      position: absolute;
+      inset: -5px;
+      border-radius: 50%;
+      border: 1.4px solid rgba(var(--hc-accent-rgb), 0.42);
+      box-shadow: 0 0 6px rgba(var(--hc-accent-rgb), calc(0.35 * var(--hc-glow-intensity)));
+      pointer-events: none;
+      transition: border-color 0.3s ease, box-shadow 0.3s ease;
+    }
+    /* Ativo: volta mais brilhante girando + pulso */
+    .hc-nav-item .nav-pill::after {
+      content: '';
+      position: absolute;
+      inset: -5px;
+      border-radius: 50%;
+      pointer-events: none;
+      opacity: 0;
+    }
+    .hc-nav-item.is-active .nav-pill { transform: scale(1.14); }
+    .hc-nav-item.is-active .nav-pill::before {
+      border-width: 2px;
+      border-color: rgba(var(--hc-accent-rgb), 0.25) var(--hc-accent) rgba(var(--hc-accent-rgb), 0.25) var(--hc-accent);
+      box-shadow: 0 0 14px rgba(var(--hc-accent-rgb), calc(0.9 * var(--hc-glow-intensity))), inset 0 0 8px rgba(var(--hc-accent-rgb), 0.35);
+      animation: hcArcGiro 2.6s linear infinite;
+    }
+    .hc-nav-item.is-active .nav-pill::after {
+      border: 1.5px solid var(--hc-accent);
+      animation: hcArcPulso 2.2s ease-out infinite;
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .hc-nav-item.is-active .nav-pill::before, .hc-nav-item.is-active .nav-pill::after { animation: none; }
     }
     .hc-nav-item .nav-icon {
       width: 19px;
@@ -3719,20 +3760,31 @@
         });
         navButtons.forEach((b) => b.classList.toggle('is-foco', b === foco));
 
-        // A linha passa pelo centro das pílulas (padding 10px + metade da pílula)
-        const cx = 10 + 23;
-        const ponto = (y) => `${(cx + desloc(y - meio)).toFixed(1)},${y.toFixed(1)}`;
-        const pts = [];
-        for (let y = -20; y <= H + 20; y += 6) pts.push(ponto(y));
-        arcoBase.setAttribute('d', `M${pts.join(' L')}`);
-        if (dyAtivo !== null && Math.abs(dyAtivo) < meio) {
-          const yA = meio + dyAtivo;
-          const seg = [];
-          for (let y = yA - 34; y <= yA + 34; y += 4) seg.push(ponto(y));
-          arcoBrilho.setAttribute('d', `M${seg.join(' L')}`);
-        } else {
-          arcoBrilho.setAttribute('d', '');
-        }
+        // A linha neon segue o semicírculo pelo centro das pílulas, mas abre um vão em cada ícone
+        // (o anel em volta do ícone fecha a volta). Perto do ativo ela acende.
+        const raioPilula = 21;
+        const escalaEm = (dy) => 1 - 0.14 * Math.min(Math.abs(dy) / meio, 1);
+        const ponto = (y) => `${(10 + raioPilula * escalaEm(y - meio) + desloc(y - meio)).toFixed(1)},${y.toFixed(1)}`;
+        const vaos = navButtons.map((btn) => {
+          const r = btn.querySelector('.nav-pill').getBoundingClientRect();
+          const c = r.top + r.height / 2 - topo;
+          const meia = r.height / 2 + 6;
+          return [c - meia, c + meia];
+        }).sort((a, b) => a[0] - b[0]);
+        const trechos = (de, ate, passo) => {
+          const partes = [];
+          let atual = [];
+          for (let y = de; y <= ate; y += passo) {
+            if (vaos.some(([a, b]) => y > a && y < b)) {
+              if (atual.length > 1) partes.push(`M${atual.join(' L')}`);
+              atual = [];
+            } else atual.push(ponto(y));
+          }
+          if (atual.length > 1) partes.push(`M${atual.join(' L')}`);
+          return partes.join(' ');
+        };
+        arcoBase.setAttribute('d', trechos(-20, H + 20, 3));
+        arcoBrilho.setAttribute('d', dyAtivo !== null && Math.abs(dyAtivo) < meio ? trechos(meio + dyAtivo - 58, meio + dyAtivo + 58, 2) : '');
       }
 
       function pedirArco() {
@@ -3748,19 +3800,18 @@
         pedirArco();
       }
 
-      // Rolar o menu já troca de página: quando a rolagem para, abre o item que ficou no centro
+      // Rolar o menu já troca de página: assim que a rolagem assenta num item do centro, ele abre
       let arcoIgnorarAte = 0;   // rolagem feita pelo próprio app (centralizar o ativo) não troca de página
-      let arcoTocando = false;  // dedo ainda no menu: espera soltar
       let arcoTimer = 0;
       function aoPararArco() {
         clearTimeout(arcoTimer);
         arcoTimer = setTimeout(() => {
-          if (arcoTocando || Date.now() < arcoIgnorarAte) return;
+          if (Date.now() < arcoIgnorarAte) return;
           const foco = navButtons.find((b) => b.classList.contains('is-foco'));
           if (!foco || !foco.dataset.module || foco.dataset.module === currentModule) return;
           if (document.querySelector('.hc-modal-backdrop')) return;
           renderModule(foco.dataset.module, { manterMenu: true });
-        }, 280);
+        }, 140);
       }
 
       if (arcoTrilho) {
@@ -3768,10 +3819,7 @@
           pedirArco();
           if (Date.now() >= arcoIgnorarAte) aoPararArco();
         }, { passive: true });
-        arcoTrilho.addEventListener('touchstart', () => { arcoTocando = true; clearTimeout(arcoTimer); }, { passive: true });
-        const soltar = () => { arcoTocando = false; aoPararArco(); };
-        arcoTrilho.addEventListener('touchend', soltar, { passive: true });
-        arcoTrilho.addEventListener('touchcancel', soltar, { passive: true });
+        arcoTrilho.addEventListener('touchend', aoPararArco, { passive: true });
         window.addEventListener('resize', pedirArco);
         if (window.ResizeObserver) {
           let altura = 0;
