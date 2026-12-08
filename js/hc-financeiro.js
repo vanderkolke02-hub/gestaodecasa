@@ -613,6 +613,27 @@
     { id: 'pan', re: /banco pan\b|bco pan\b/ },
     { id: 'will', re: /will ?bank/ },
   ];
+  // Site de cada banco: a logo oficial vem do ícone do site (se não carregar, fica o selo com a sigla)
+  const SITE_BANCO = {
+    santander: 'santander.com.br', inter: 'inter.co', mercadopago: 'mercadopago.com.br', nubank: 'nubank.com.br',
+    itau: 'itau.com.br', bradesco: 'bradesco.com.br', caixa: 'caixa.gov.br', bb: 'bb.com.br', c6: 'c6bank.com.br',
+    picpay: 'picpay.com', pagbank: 'pagbank.com.br', btg: 'btgpactual.com', xp: 'xpi.com.br', sicoob: 'sicoob.com.br',
+    sicredi: 'sicredi.com.br', neon: 'neon.com.br', original: 'original.com.br', banrisul: 'banrisul.com.br',
+    safra: 'safra.com.br', pan: 'bancopan.com.br', will: 'bancowill.com.br',
+  };
+  const NOME_BANCO = {
+    santander: 'Santander', inter: 'Inter', mercadopago: 'Mercado Pago', nubank: 'Nubank', itau: 'Itaú', bradesco: 'Bradesco',
+    caixa: 'Caixa', bb: 'Banco do Brasil', c6: 'C6 Bank', picpay: 'PicPay', pagbank: 'PagBank', btg: 'BTG', xp: 'XP',
+    sicoob: 'Sicoob', sicredi: 'Sicredi', neon: 'Neon', original: 'Original', banrisul: 'Banrisul', safra: 'Safra', pan: 'Banco Pan', will: 'Will Bank',
+  };
+  const logoBanco = (id) => (SITE_BANCO[id] ? `https://www.google.com/s2/favicons?domain=${SITE_BANCO[id]}&sz=128` : null);
+  const siglaDe = (nome) => (String(nome || '?').replace(/[^\p{L}\p{N} ]/gu, '').split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]).join('') || '?').toUpperCase();
+  /** Selo redondo do banco: logo oficial por cima do selo colorido com a sigla. */
+  function htmlSeloBanco(nome, bancoId, classe) {
+    const [c1, c2] = corCartao({ nome: nome + ' ' + (NOME_BANCO[bancoId] || ''), id: String(nome) });
+    const logo = logoBanco(bancoId);
+    return `<span class="hc-selo ${classe || ''}" style="--c1:${c1};--c2:${c2}"><span class="hc-selo-sigla">${esc(siglaDe(NOME_BANCO[bancoId] || nome))}</span>${logo ? `<img src="${logo}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.remove()">` : ''}</span>`;
+  }
   const bancoDe = (texto) => {
     const d = util.norm(texto || '');
     const b = BANCOS.find((x) => x.re.test(d));
@@ -1499,17 +1520,48 @@
     const ultimaImport = (id) => store.transacoes().filter((t) => t.origem === 'importacao' && (t.contaId === id || t.contaDestinoId === id))
       .reduce((m, t) => (t.data > m ? t.data : m), '');
     const totalContas = contas.reduce((s, c) => s + store.saldoContaAte(c.id, hoje), 0);
-    const blocoContas = `
-      <section class="hc-panel p-5 sm:p-6 min-w-0 h-full">
-        <div class="flex items-start justify-between gap-2">
-          <div>
-            <h2 class="text-sm font-semibold text-white">Contas</h2>
-            <p class="text-[11px] text-white/50">${plural(contas.length, 'conta', 'contas')}</p>
+    /* ---- Bancos: prédio com o total na fachada e os bancos em órbita; ao lado, o detalhe ---- */
+    const grupos = [];
+    contas.forEach((c) => {
+      const b = bancoDe(c.nome);
+      const chave = b || c.id;
+      let g = grupos.find((x) => x.chave === chave);
+      if (!g) { g = { chave, banco: b, nome: b ? NOME_BANCO[b] : c.nome, contas: [], saldo: 0, ent: 0, sai: 0 }; grupos.push(g); }
+      g.contas.push(c);
+      g.saldo += store.saldoContaAte(c.id, hoje);
+    });
+    store.transacoesVisiveis(ctx.perfil).forEach((t) => {
+      if (!t.data.startsWith(mes) || t.data > hoje || t.status === 'pendente') return;
+      const g = grupos.find((x) => x.contas.some((c) => c.id === t.contaId));
+      if (!g) return;
+      if (t.tipo === 'receita') g.ent += t.valor;
+      else if (t.tipo === 'despesa') g.sai += t.valor;
+    });
+    grupos.sort((a, b) => b.saldo - a.saldo);
+    if (estado.bancoGeral && !grupos.some((g) => g.chave === estado.bancoGeral)) estado.bancoGeral = null;
+    const gSel = grupos.find((g) => g.chave === estado.bancoGeral) || null;
+    const fachada = gSel ? gSel.saldo : totalContas;
+    const nOrb = grupos.length;
+    const orbita = grupos.map((g, i) => {
+      const ang = (360 / Math.max(nOrb, 1)) * i - 90;
+      return `<button type="button" class="hc-banco-orb${gSel && gSel.chave === g.chave ? ' is-sel' : ''}" style="--a:${ang.toFixed(1)}deg" data-acao="geral-banco" data-valor="${esc(g.chave)}" aria-pressed="${Boolean(gSel && gSel.chave === g.chave)}" aria-label="${esc(g.nome)}">
+          <span class="hc-banco-orb-gira">${htmlSeloBanco(g.nome, g.banco)}</span></button>`;
+    }).join('');
+    const maxSaldo = Math.max(1, ...grupos.map((g) => Math.abs(g.saldo)));
+    const detalhe = gSel ? `
+        <div class="flex items-center gap-3">
+          ${htmlSeloBanco(gSel.nome, gSel.banco, 'hc-selo-lg')}
+          <div class="min-w-0">
+            <p class="text-sm font-semibold text-white truncate">${esc(gSel.nome)}</p>
+            <p class="text-[11px] text-white/50">${plural(gSel.contas.length, 'conta', 'contas')} · toque de novo para ver todos</p>
           </div>
-          <span class="hc-money text-lg font-bold ${totalContas < 0 ? 'text-rose-300' : 'text-white'}">${totalContas < 0 ? '−' : ''}${brl(Math.abs(totalContas))}</span>
+        </div>
+        <div class="grid grid-cols-2 gap-2.5 mt-4">
+          <div class="hc-geral-mini"><span>Entrou em ${esc(util.nomeMes(mes).split(' ')[0].toLowerCase())}</span><b class="hc-money text-emerald-300">+${brl(gSel.ent)}</b></div>
+          <div class="hc-geral-mini"><span>Saiu em ${esc(util.nomeMes(mes).split(' ')[0].toLowerCase())}</span><b class="hc-money text-rose-300">−${brl(gSel.sai)}</b></div>
         </div>
         <div class="mt-3 space-y-1.5">
-          ${contas.length ? contas.map((c) => {
+          ${gSel.contas.map((c) => {
             const saldo = store.saldoContaAte(c.id, hoje);
             const imp = ultimaImport(c.id);
             const dias = imp ? util.diffDias(hoje, imp) : null;
@@ -1517,13 +1569,71 @@
               <button type="button" class="hc-geral-linha" data-acao="editar-conta" data-id="${esc(c.id)}">
                 <span class="hc-row-ico">${ui.icone(ICONE_CONTA[c.tipo] || 'banco')}</span>
                 <span class="min-w-0 flex-1 text-left">
-                  <span class="block text-[13.5px] font-medium text-white truncate">${esc(c.nome)}</span>
+                  <span class="block text-[13px] font-medium text-white truncate">${esc(c.nome)}</span>
                   <span class="block text-[11px] ${dias !== null && dias > 20 ? 'text-amber-300' : 'text-white/45'} truncate">${esc(nomePerfil(c.dono))} · ${imp ? `extrato até ${esc(util.fmtData(imp).slice(0, 5))}${dias > 20 ? ' · importe de novo' : ''}` : 'sem extrato importado'}</span>
                 </span>
-                <span class="hc-money text-[13.5px] font-semibold shrink-0 ${saldo < 0 ? 'text-rose-300' : 'text-white'}">${saldo < 0 ? '−' : ''}${brl(Math.abs(saldo))}</span>
+                <span class="hc-money text-[13px] font-semibold shrink-0 ${saldo < 0 ? 'text-rose-300' : 'text-white'}">${saldo < 0 ? '−' : ''}${brl(Math.abs(saldo))}</span>
               </button>`;
-          }).join('') : '<p class="text-xs text-white/50 py-3">Nenhuma conta cadastrada.</p>'}
+          }).join('')}
+        </div>` : `
+        <p class="text-[11px] uppercase tracking-wider text-white/45">Onde está o dinheiro</p>
+        <div class="mt-3 space-y-3">
+          ${grupos.map((g) => {
+            const imp = g.contas.map((c) => ultimaImport(c.id)).filter(Boolean).sort().pop();
+            const velho = imp && util.diffDias(hoje, imp) > 20;
+            return `
+            <button type="button" class="w-full flex items-center gap-3 text-left" data-acao="geral-banco" data-valor="${esc(g.chave)}">
+              ${htmlSeloBanco(g.nome, g.banco, 'hc-selo-sm')}
+              <span class="min-w-0 flex-1">
+                <span class="flex items-center justify-between gap-2 text-[12.5px]">
+                  <span class="text-white truncate">${esc(g.nome)}${velho ? ' <span class="text-amber-300 text-[10.5px]">· extrato antigo</span>' : ''}</span>
+                  <span class="hc-money font-semibold shrink-0 ${g.saldo < 0 ? 'text-rose-300' : 'text-white'}">${g.saldo < 0 ? '−' : ''}${brl(Math.abs(g.saldo))}</span>
+                </span>
+                <span class="flex items-center gap-2 mt-1">
+                  <span class="hc-progress flex-1"><span style="width:${Math.max(2, (Math.abs(g.saldo) / maxSaldo) * 100).toFixed(1)}%;background:${corCartao({ nome: g.nome, id: g.chave })[0]}"></span></span>
+                  <span class="text-[10.5px] text-white/45 shrink-0">+${curtoBrl(g.ent)} / −${curtoBrl(g.sai)}</span>
+                </span>
+              </span>
+            </button>`;
+          }).join('')}
+        </div>`;
+    const blocoContas = `
+      <section class="hc-panel p-5 sm:p-6 min-w-0 h-full">
+        <div class="flex items-start justify-between gap-2">
+          <div>
+            <h2 class="text-sm font-semibold text-white">Bancos</h2>
+            <p class="text-[11px] text-white/50">${plural(grupos.length, 'banco', 'bancos')} · ${plural(contas.length, 'conta', 'contas')} · entradas e saídas de ${esc(util.nomeMes(mes).split(' ')[0].toLowerCase())}</p>
+          </div>
+          <button type="button" class="hc-btn hc-btn-sm" data-acao="aba" data-valor="cadastros">Contas</button>
         </div>
+        ${contas.length ? `
+        <div class="mt-4 flex flex-col md:flex-row md:items-center gap-6">
+          <div class="hc-banco-palco shrink-0">
+            <div class="hc-banco-anel"></div>
+            <div class="hc-banco-orbita${gSel ? ' is-parada' : ''}">${orbita}</div>
+            <div class="hc-banco-predio" aria-hidden="true">
+              <svg viewBox="0 0 160 150" class="w-full h-full">
+                <defs>
+                  <linearGradient id="hcBancoPedra" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2a2f55"/><stop offset="1" stop-color="#12142e"/></linearGradient>
+                  <linearGradient id="hcBancoBrilho" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="var(--hc-accent)" stop-opacity=".0"/><stop offset=".5" stop-color="var(--hc-accent)" stop-opacity=".9"/><stop offset="1" stop-color="var(--hc-accent)" stop-opacity="0"/></linearGradient>
+                </defs>
+                <path d="M80 6 L150 42 L10 42 Z" fill="url(#hcBancoPedra)" stroke="var(--hc-accent)" stroke-opacity=".55" stroke-width="1.4" stroke-linejoin="round"/>
+                <circle cx="80" cy="29" r="6.5" fill="none" stroke="var(--hc-accent)" stroke-width="1.4"/>
+                <path d="M80 25.5v7M78 27h3.2a1.3 1.3 0 0 1 0 2.6h-2.4a1.3 1.3 0 0 0 0 2.6H82" stroke="var(--hc-accent)" stroke-width="1" fill="none" stroke-linecap="round"/>
+                <rect x="16" y="44" width="128" height="7" rx="1.5" fill="#1d2046" stroke="rgba(255,255,255,.12)"/>
+                ${[26, 50, 74, 98, 122].map((x) => `<rect x="${x}" y="54" width="12" height="62" rx="2" fill="url(#hcBancoPedra)" stroke="rgba(255,255,255,.14)"/><rect x="${x + 2}" y="56" width="2" height="58" fill="rgba(255,255,255,.08)"/>`).join('')}
+                <rect x="12" y="118" width="136" height="8" rx="1.5" fill="#1d2046" stroke="rgba(255,255,255,.12)"/>
+                <rect x="4" y="127" width="152" height="9" rx="2" fill="#15183a" stroke="rgba(255,255,255,.1)"/>
+                <rect x="20" y="44" width="120" height="1.2" fill="url(#hcBancoBrilho)"/>
+              </svg>
+              <div class="hc-banco-placa">
+                <span class="block text-[9.5px] uppercase tracking-wider text-white/55 truncate">${esc(gSel ? gSel.nome : 'Total nos bancos')}</span>
+                <span class="block hc-money text-[15px] font-bold ${fachada < 0 ? 'text-rose-300' : 'text-white'}">${fachada < 0 ? '−' : ''}${brl(Math.abs(fachada))}</span>
+              </div>
+            </div>
+          </div>
+          <div class="min-w-0 flex-1">${detalhe}</div>
+        </div>` : '<p class="text-xs text-white/50 py-4">Nenhuma conta cadastrada.</p>'}
       </section>`;
 
     /* ---- Cartões (a mesma carteira) ---- */
@@ -2053,7 +2163,7 @@
   function htmlCarteira(o) {
     const nomeMesCurto = (m) => util.nomeMes(m).split(' ')[0].toLowerCase();
     const A = o.attr || 'data-acao';
-    const itens = o.cartoes.map((c) => { const [c1, c2] = corCartao(c); return { id: c.id, nome: c.nome, dono: o.nomePerfil ? o.nomePerfil(c.dono) : nomePerfil(c.dono), c1, c2 }; });
+    const itens = o.cartoes.map((c) => { const [c1, c2] = corCartao(c); return { id: c.id, nome: c.nome, banco: bancoDe(c.nome), dono: o.nomePerfil ? o.nomePerfil(c.dono) : nomePerfil(c.dono), c1, c2 }; });
     // o escolhido fica na frente da pilha
     const ordem = itens.filter((x) => x.id !== o.sel).concat(itens.filter((x) => x.id === o.sel));
     const n = ordem.length;
@@ -2067,7 +2177,7 @@
       const vars = `--top:${topo.toFixed(1)}px;--z:${i + 1};--fx:${(ang * 1.93).toFixed(1)}px;--fy:${(topoFinal - topo).toFixed(1)}px;--fr:${ang.toFixed(2)}deg;--c1:${x.c1};--c2:${x.c2}`;
       return `
       <button type="button" class="hc-cw-cartao${x.id === o.sel ? ' is-sel' : ''}" style="${vars}" ${A}="cartao" data-valor="${esc(x.id)}" aria-pressed="${x.id === o.sel}" tabindex="${o.aberta ? 0 : -1}">
-        <span class="hc-cw-topo"><span class="hc-cw-logo">${esc(x.nome)}</span><span class="hc-cw-dica">${esc(x.dono)}</span></span>
+        <span class="hc-cw-topo"><span class="flex items-center gap-2 min-w-0">${htmlSeloBanco(x.nome, x.banco, 'hc-selo-cartao')}<span class="hc-cw-logo">${esc(x.nome)}</span></span><span class="hc-cw-dica">${esc(x.dono)}</span></span>
         <span class="hc-cw-meta"><span>Fatura ${esc(nomeMesCurto(o.mes))}</span><span class="hc-money">${brl(o.fatura([x.id]))}</span></span>
       </button>`;
     };
@@ -3511,6 +3621,7 @@
         break;
       }
       case 'geral-dias': estado.diasGeral = Number(valor) || 14; estado.diaGeral = null; render(false); break;
+      case 'geral-banco': estado.bancoGeral = valor && valor !== estado.bancoGeral ? valor : null; render(false); break;
       case 'geral-dia': estado.diaGeral = valor && valor !== estado.diaGeral ? valor : null; render(false); break;
       case 'geral-cat':
         estado.filtro = Object.assign(filtroVazio(), { categoria: valor });
