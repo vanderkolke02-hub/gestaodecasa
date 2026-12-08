@@ -643,218 +643,201 @@
       font-size: calc(16px * var(--hc-ui-scale));
     }
 
-    /* Barra lateral flutuante em vidro fosco escuro — modo expandido e recolhido */
+    /* Barra lateral em ARCO: os itens correm por um semicírculo fino à esquerda.
+       O item do meio fica em destaque; rolando, os itens passam pela curva. */
     .hc-sidebar {
+      --arc-pill: 46px;
+      --arc-gap: 58px;
       position: relative;
-      width: 256px;
-      border-radius: var(--hc-radius);
-      background: linear-gradient(
-        180deg,
-        rgba(12, 10, 34, calc(var(--hc-glass-alpha) + 0.32)) 0%,
-        rgba(5, 4, 24, calc(var(--hc-glass-alpha) + 0.38)) 100%
-      );
-      backdrop-filter: blur(var(--hc-glass-blur)) saturate(145%);
-      -webkit-backdrop-filter: blur(var(--hc-glass-blur)) saturate(145%);
-      border: 1px solid rgba(255, 255, 255, var(--hc-border-alpha));
-      box-shadow:
-        0 26px 60px -18px rgba(2, 0, 20, 0.9),
-        inset 0 1px 0 rgba(255, 255, 255, 0.12),
-        inset 0 0 28px -12px rgba(var(--hc-accent-rgb), 0.08);
+      width: 252px;
+      flex-shrink: 0;
       display: flex;
       flex-direction: column;
-      padding: 18px 14px;
-      transition:
-        width 0.36s cubic-bezier(0.22, 1, 0.36, 1),
-        border-radius 0.36s cubic-bezier(0.22, 1, 0.36, 1),
-        padding 0.36s cubic-bezier(0.22, 1, 0.36, 1),
-        transform 0.36s cubic-bezier(0.22, 1, 0.36, 1);
-      flex-shrink: 0;
       z-index: 30;
+      transition: width 0.36s cubic-bezier(0.22, 1, 0.36, 1), transform 0.36s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    .hc-sidebar.is-collapsed { width: 112px; }
+
+    /* Meia-lua de vidro atrás do arco */
+    .hc-sidebar::before {
+      content: "";
+      position: absolute;
+      left: -40%;
+      top: 4%;
+      bottom: 4%;
+      width: 130%;
+      border-radius: 0 50% 50% 0 / 0 50% 50% 0;
+      background: radial-gradient(
+        ellipse 100% 60% at 0% 50%,
+        rgba(var(--hc-accent-soft-rgb), calc(var(--hc-glass-alpha) * 0.55 + 0.10)) 0%,
+        rgba(8, 7, 36, calc(var(--hc-glass-alpha) + 0.10)) 55%,
+        rgba(8, 7, 36, 0) 100%
+      );
+      pointer-events: none;
+      z-index: 0;
     }
 
-    /* Estilo acoplado (opcional nas configurações) */
-    .hc-sidebar.is-docked {
-      border-radius: 0;
-      border-left: none;
-      border-top: none;
-      border-bottom: none;
+    .hc-sidebar .sidebar-header-row {
+      position: relative;
+      z-index: 2;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 8px 0;
     }
-
-    /* Estado recolhido: formato de pílula vertical estreita igual à referência */
-    .hc-sidebar.is-collapsed {
-      width: 76px;
-      padding: 18px 12px;
-      border-radius: 9999px;
-    }
-
-    .hc-sidebar.is-collapsed.is-docked {
-      border-radius: 0;
-    }
-
+    .hc-sidebar .sidebar-brand-text,
     .hc-sidebar .sidebar-label,
-    .hc-sidebar .sidebar-badge,
-    .hc-sidebar .sidebar-brand-text {
-      transition: opacity 0.22s ease, max-width 0.3s ease, transform 0.25s ease;
+    .hc-sidebar .sidebar-badge {
+      transition: opacity 0.22s ease, max-width 0.3s ease;
       white-space: nowrap;
       overflow: hidden;
     }
-
-    .hc-sidebar.is-collapsed .sidebar-label,
-    .hc-sidebar.is-collapsed .sidebar-badge,
-    .hc-sidebar.is-collapsed .sidebar-brand-text {
+    .hc-sidebar.is-collapsed .sidebar-brand-text,
+    .hc-sidebar.is-collapsed .sidebar-label {
       opacity: 0;
       max-width: 0;
-      margin: 0;
-      padding: 0;
-      border-width: 0;
       pointer-events: none;
     }
 
-    .hc-sidebar.is-collapsed .sidebar-header-row {
-      justify-content: center;
-      padding-left: 0;
-      padding-right: 0;
+    .hc-arc-palco {
+      position: relative;
+      flex: 1;
+      min-height: 0;
+      z-index: 1;
     }
+    .hc-arc-linha {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+      overflow: visible;
+      -webkit-mask-image: linear-gradient(180deg, transparent 0%, #000 16%, #000 84%, transparent 100%);
+      mask-image: linear-gradient(180deg, transparent 0%, #000 16%, #000 84%, transparent 100%);
+    }
+    .hc-arc-linha path {
+      fill: none;
+      stroke: rgba(255, 255, 255, 0.16);
+      stroke-width: 1.2;
+    }
+    .hc-arc-linha .hc-arc-brilho {
+      stroke: var(--hc-accent);
+      stroke-width: 2;
+      stroke-linecap: round;
+      filter: drop-shadow(0 0 6px rgba(var(--hc-accent-rgb), calc(0.9 * var(--hc-glow-intensity))));
+    }
+    .hc-arc-trilho {
+      position: absolute;
+      inset: 0;
+      overflow-y: auto;
+      overflow-x: hidden;
+      scroll-snap-type: y mandatory;
+      scrollbar-width: none;
+      overscroll-behavior: contain;
+      -webkit-mask-image: linear-gradient(180deg, transparent 0%, #000 16%, #000 84%, transparent 100%);
+      mask-image: linear-gradient(180deg, transparent 0%, #000 16%, #000 84%, transparent 100%);
+    }
+    .hc-arc-trilho::-webkit-scrollbar { display: none; }
+    .hc-arc-espaco { height: calc(50% - var(--arc-gap) / 2); }
 
-    /* Item de navegação da barra lateral */
     .hc-nav-item {
       position: relative;
+      display: flex;
+      align-items: center;
+      gap: 12px;
       width: 100%;
-      height: 46px;
+      height: var(--arc-gap);
+      padding: 0 0 0 10px;
+      background: none;
+      border: 0;
+      color: rgba(235, 240, 255, 0.62);
+      cursor: pointer;
+      text-align: left;
+      scroll-snap-align: center;
+      transform-origin: left center;
+      will-change: transform, opacity;
+    }
+    .hc-nav-item .nav-pill {
+      position: relative;
+      width: var(--arc-pill);
+      height: 38px;
+      flex-shrink: 0;
       border-radius: 9999px;
       display: flex;
       align-items: center;
-      gap: 13px;
-      padding: 0 14px;
-      color: rgba(235, 240, 255, 0.72);
-      border: 1px solid transparent;
-      background: transparent;
-      cursor: pointer;
-      transition:
-        color 0.24s ease,
-        background 0.28s ease,
-        border-color 0.28s ease,
-        box-shadow 0.28s ease,
-        padding 0.3s ease,
-        width 0.3s ease;
-      text-align: left;
-    }
-
-    .hc-nav-item:hover:not(.is-active) {
-      color: #FFFFFF;
-      background: rgba(255, 255, 255, 0.05);
-      border-color: rgba(255, 255, 255, 0.07);
-    }
-
-    .hc-nav-item .nav-icon {
-      width: 20px;
-      height: 20px;
-      flex-shrink: 0;
-      position: relative;
-      z-index: 2;
-      transition: color 0.25s ease, filter 0.25s ease, transform 0.25s ease;
-    }
-
-    .hc-nav-item:hover .nav-icon {
-      transform: scale(1.06);
-    }
-
-    /* Traço vertical brilhante na borda esquerda da sidebar (assinatura da referência) */
-    .hc-nav-item::before {
-      content: "";
-      position: absolute;
-      left: -14px;
-      top: 50%;
-      transform: translateY(-50%) scaleY(0.2);
-      width: 3.5px;
-      height: 18px;
-      border-radius: 9999px;
-      background: var(--hc-accent);
-      box-shadow:
-        0 0 12px rgba(var(--hc-accent-rgb), calc(0.95 * var(--hc-glow-intensity))),
-        0 0 22px rgba(var(--hc-accent-rgb), calc(0.55 * var(--hc-glow-intensity)));
-      opacity: 0;
-      transition: opacity 0.28s ease, transform 0.32s cubic-bezier(0.22, 1, 0.36, 1), left 0.32s ease;
-      pointer-events: none;
-    }
-
-    .hc-sidebar.is-collapsed .hc-nav-item {
-      width: 48px;
-      height: 48px;
-      padding: 0;
-      margin-left: auto;
-      margin-right: auto;
       justify-content: center;
-      gap: 0;
+      background: rgba(12, 10, 34, 0.88);
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+      transition: background 0.28s ease, border-color 0.28s ease, box-shadow 0.28s ease, color 0.25s ease;
     }
-
-    .hc-sidebar.is-collapsed .hc-nav-item::before {
-      left: -13px;
+    .hc-nav-item .nav-icon {
+      width: 19px;
+      height: 19px;
+      transition: filter 0.25s ease, transform 0.25s ease;
     }
-
-    /* Estado ATIVO — Pílula luminosa com glow radial saindo da esquerda */
-    .hc-nav-item.is-active {
-      color: #FFFFFF;
-      font-weight: 600;
-      border-color: rgba(var(--hc-accent-rgb), calc(0.42 * var(--hc-glow-intensity) + 0.14));
-      background:
-        radial-gradient(
-          circle at 22px 50%,
-          rgba(var(--hc-accent-rgb), calc(0.42 * var(--hc-glow-intensity))) 0%,
-          rgba(var(--hc-accent-soft-rgb), calc(0.26 * var(--hc-glow-intensity))) 38%,
-          rgba(12, 10, 34, 0.36) 82%
-        );
-      box-shadow:
-        0 0 28px -8px rgba(var(--hc-accent-rgb), calc(0.62 * var(--hc-glow-intensity))),
-        inset 0 1px 0 rgba(255, 255, 255, 0.22),
-        inset 0 0 18px -6px rgba(var(--hc-accent-rgb), calc(0.34 * var(--hc-glow-intensity)));
+    .hc-nav-item .sidebar-label {
+      font-size: 13.5px;
+      max-width: 140px;
+      transition: color 0.25s ease, opacity 0.22s ease, max-width 0.3s ease;
     }
+    .hc-nav-item:hover { color: #FFFFFF; }
+    .hc-nav-item:hover .nav-pill { border-color: rgba(var(--hc-accent-rgb), 0.35); }
+    .hc-nav-item:focus-visible { outline: none; }
+    .hc-nav-item:focus-visible .nav-pill { border-color: var(--hc-accent); }
 
-    .hc-sidebar.is-collapsed .hc-nav-item.is-active {
-      background:
-        radial-gradient(
-          circle at 38% 50%,
-          rgba(var(--hc-accent-rgb), calc(0.46 * var(--hc-glow-intensity))) 0%,
-          rgba(var(--hc-accent-soft-rgb), calc(0.32 * var(--hc-glow-intensity))) 56%,
-          rgba(12, 10, 34, 0.55) 100%
-        );
-    }
-
-    .hc-nav-item.is-active::before {
-      opacity: 1;
-      transform: translateY(-50%) scaleY(1);
-    }
-
-    .hc-nav-item.is-active .nav-icon {
-      color: #FFFFFF;
-      filter: drop-shadow(0 0 8px rgba(var(--hc-accent-rgb), 0.8));
-    }
-
-    /* Badge numérico discreto no estilo pílula da referência */
-    .sidebar-badge {
-      margin-left: auto;
-      padding: 2px 9px;
+    /* Badge vira um contador no canto da pílula */
+    .hc-nav-item .sidebar-badge {
+      position: absolute;
+      top: -6px;
+      right: -8px;
+      min-width: 18px;
+      padding: 1px 5px;
       border-radius: 9999px;
-      font-size: 11px;
-      font-weight: 600;
-      line-height: 1.3;
-      color: rgba(244, 247, 255, 0.82);
-      border: 1px solid rgba(255, 255, 255, 0.16);
-      background: rgba(255, 255, 255, 0.04);
+      font-size: 10px;
+      font-weight: 700;
+      line-height: 1.4;
+      text-align: center;
+      color: #05041a;
+      background: var(--hc-accent);
+      box-shadow: 0 0 10px rgba(var(--hc-accent-rgb), 0.55);
       font-variant-numeric: tabular-nums;
     }
 
-    .hc-nav-item.is-active .sidebar-badge {
-      border-color: rgba(var(--hc-accent-rgb), 0.45);
-      color: var(--hc-accent);
-      background: rgba(var(--hc-accent-rgb), 0.12);
+    /* Item que está no meio do arco */
+    .hc-nav-item.is-foco { color: #FFFFFF; }
+    .hc-nav-item.is-foco .sidebar-label { font-weight: 600; }
+    .hc-nav-item.is-foco .nav-pill {
+      border-color: rgba(255, 255, 255, 0.28);
+      background: rgba(255, 255, 255, 0.08);
     }
 
-    /* Tooltip elegante ao passar o mouse quando a barra está recolhida */
+    /* Módulo aberto: pílula acesa na cor do site */
+    .hc-nav-item.is-active { color: #FFFFFF; }
+    .hc-nav-item.is-active .sidebar-label { font-weight: 600; }
+    .hc-nav-item.is-active .nav-pill {
+      color: #FFFFFF;
+      border-color: rgba(var(--hc-accent-rgb), calc(0.55 * var(--hc-glow-intensity) + 0.2));
+      background: radial-gradient(
+        circle at 50% 50%,
+        rgba(var(--hc-accent-rgb), calc(0.45 * var(--hc-glow-intensity))) 0%,
+        rgba(var(--hc-accent-soft-rgb), calc(0.35 * var(--hc-glow-intensity))) 60%,
+        rgba(12, 10, 34, 0.7) 100%
+      );
+      box-shadow:
+        0 0 26px -4px rgba(var(--hc-accent-rgb), calc(0.7 * var(--hc-glow-intensity))),
+        inset 0 1px 0 rgba(255, 255, 255, 0.25);
+    }
+    .hc-nav-item.is-active .nav-icon {
+      filter: drop-shadow(0 0 8px rgba(var(--hc-accent-rgb), 0.85));
+    }
+
+    /* Nome ao passar o mouse quando o arco está recolhido */
     .hc-sidebar.is-collapsed .hc-nav-item:hover::after {
       content: attr(data-tooltip);
       position: absolute;
-      left: calc(100% + 14px);
+      left: calc(var(--arc-x, 0px) + var(--arc-pill) + 22px);
       top: 50%;
       transform: translateY(-50%);
       padding: 6px 12px;
@@ -987,36 +970,34 @@
       animation: moduleFadeUp 0.32s cubic-bezier(0.22, 1, 0.36, 1) forwards;
     }
 
-    /* Drawer responsivo da barra lateral em telas menores */
+    /* Arco no celular: abre da esquerda por cima do conteúdo */
     @media (max-width: 900px) {
-      .hc-sidebar {
+      .hc-sidebar,
+      .hc-sidebar.is-collapsed {
         position: fixed;
-        top: 12px;
-        bottom: 12px;
-        left: 12px;
-        width: 264px !important;
-        border-radius: var(--hc-radius) !important;
-        padding: 18px 14px !important;
-        transform: translateX(calc(-100% - 24px));
+        top: 0;
+        bottom: 0;
+        left: 0;
+        width: 270px;
+        padding: 14px 0 10px;
+        transform: translateX(-110%);
+        visibility: hidden;
+        transition: transform 0.36s cubic-bezier(0.22, 1, 0.36, 1), visibility 0s linear 0.36s;
         z-index: 50;
       }
       .hc-sidebar.mobile-open {
         transform: translateX(0);
+        visibility: visible;
+        transition: transform 0.36s cubic-bezier(0.22, 1, 0.36, 1), visibility 0s;
       }
-      .hc-sidebar.is-collapsed .sidebar-label,
-      .hc-sidebar.is-collapsed .sidebar-badge,
-      .hc-sidebar.is-collapsed .sidebar-brand-text {
+      .hc-sidebar.is-collapsed .sidebar-brand-text,
+      .hc-sidebar.is-collapsed .sidebar-label {
         opacity: 1;
-        max-width: 200px;
+        max-width: 160px;
         pointer-events: auto;
       }
-      .hc-sidebar.is-collapsed .hc-nav-item {
-        width: 100%;
-        height: 46px;
-        padding: 0 14px;
-        justify-content: flex-start;
-        gap: 13px;
-      }
+      .hc-sidebar::before { left: -60%; width: 160%; top: 0; bottom: 0; }
+    }
     }
 
     /* ==========================================================================
@@ -1818,9 +1799,7 @@
 
     <!-- BARRA LATERAL NO LAYOUT DE REFERÊNCIA (RECOLHIDA EM PÍLULA / EXPANDIDA) -->
     <aside id="hc-sidebar" class="hc-sidebar select-none" aria-label="Navegação principal do Home Center">
-
-      <!-- Cabeçalho da Sidebar: Logo + Nome + Botão Recolher/Expandir -->
-      <div class="sidebar-header-row flex items-center justify-between px-2 pt-1 pb-5 mb-1">
+      <div class="sidebar-header-row justify-between">
         <button
           type="button"
           id="sidebar-logo-btn"
@@ -1858,121 +1837,99 @@
           </svg>
         </button>
       </div>
-
-      <!-- Navegação agrupada exatamente como a referência (3 blocos espaçados) -->
-      <nav class="flex-1 flex flex-col justify-between min-h-0 overflow-y-auto overflow-x-hidden hc-scroll pr-0.5">
-        <div class="space-y-6">
-
-          <!-- BLOCO 1: VISÃO GERAL & ESPINHA DORSAL FINANCEIRA -->
-          <div class="space-y-1.5">
-            <button type="button" class="hc-nav-item is-active" data-module="home" data-tooltip="Início">
-              <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+      <!-- Menu em arco: role para passar pelos módulos -->
+      <div class="hc-arc-palco">
+        <svg class="hc-arc-linha" aria-hidden="true"><path class="hc-arc-base" d=""/><path class="hc-arc-brilho" d=""/></svg>
+        <nav class="hc-arc-trilho" aria-label="Módulos">
+          <div class="hc-arc-espaco"></div>
+          <button type="button" class="hc-nav-item is-active" data-module="home" data-tooltip="Início">
+            <span class="nav-pill"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M3 10.5 12 3l9 7.5V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
                 <path d="M9.5 15.5c.8.8 1.6 1.2 2.5 1.2s1.7-.4 2.5-1.2" />
-              </svg>
-              <span class="sidebar-label text-[13.5px]">Início</span>
-            </button>
-
-            <button type="button" class="hc-nav-item" data-module="financeiro" data-tooltip="Financeiro">
-              <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+              </svg></span>
+            <span class="sidebar-label text-[13.5px]">Início</span>
+          </button>
+          <button type="button" class="hc-nav-item" data-module="financeiro" data-tooltip="Financeiro">
+            <span class="nav-pill"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
                 <rect x="2.5" y="5" width="19" height="14" rx="3" />
                 <path d="M2.5 10h19" />
                 <path d="M7 15h3" />
-              </svg>
-              <span class="sidebar-label text-[13.5px]">Financeiro</span>
-              <span class="sidebar-badge">4</span>
-            </button>
-          </div>
-
-          <!-- BLOCO 2: MÓDULOS INTEGRADOS AO ECOSSISTEMA -->
-          <div class="space-y-1.5">
-            <button type="button" class="hc-nav-item" data-module="investimentos" data-tooltip="Investimentos">
-              <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+              </svg><span class="sidebar-badge">4</span></span>
+            <span class="sidebar-label text-[13.5px]">Financeiro</span>
+          </button>
+          <button type="button" class="hc-nav-item" data-module="investimentos" data-tooltip="Investimentos">
+            <span class="nav-pill"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
                 <circle cx="12" cy="12" r="9" />
                 <path d="M8.5 14.5V12" />
                 <path d="M12 14.5V9.5" />
                 <path d="M15.5 14.5V11" />
-              </svg>
-              <span class="sidebar-label text-[13.5px]">Investimentos</span>
-            </button>
-
-            <button type="button" class="hc-nav-item" data-module="compras" data-tooltip="Compras">
-              <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+              </svg></span>
+            <span class="sidebar-label text-[13.5px]">Investimentos</span>
+          </button>
+          <button type="button" class="hc-nav-item" data-module="compras" data-tooltip="Compras">
+            <span class="nav-pill"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M6 8h12l-1.2 11a2 2 0 0 1-2 1.8H9.2a2 2 0 0 1-2-1.8L6 8Z" />
                 <path d="M9 8V6a3 3 0 0 1 6 0v2" />
-              </svg>
-              <span class="sidebar-label text-[13.5px]">Compras</span>
-              <span class="sidebar-badge" style="display:none"></span>
-            </button>
-
-            <button type="button" class="hc-nav-item" data-module="saude" data-tooltip="Saúde & Pet">
-              <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+              </svg><span class="sidebar-badge" style="display:none"></span></span>
+            <span class="sidebar-label text-[13.5px]">Compras</span>
+          </button>
+          <button type="button" class="hc-nav-item" data-module="saude" data-tooltip="Saúde & Pet">
+            <span class="nav-pill"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M19.5 12.6 12 20l-7.5-7.4a4.8 4.8 0 0 1 6.8-6.8L12 6.5l.7-.7a4.8 4.8 0 0 1 6.8 6.8Z" />
                 <path d="M9.5 12h1.5l1-2 1 4 1-2h1" />
-              </svg>
-              <span class="sidebar-label text-[13.5px]">Saúde &amp; Pet</span>
-              <span class="sidebar-badge" style="display:none"></span>
-            </button>
-
-            <button type="button" class="hc-nav-item" data-module="carros" data-tooltip="Carros">
-              <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+              </svg><span class="sidebar-badge" style="display:none"></span></span>
+            <span class="sidebar-label text-[13.5px]">Saúde &amp; Pet</span>
+          </button>
+          <button type="button" class="hc-nav-item" data-module="carros" data-tooltip="Carros">
+            <span class="nav-pill"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M5 13 6.8 7.6A2 2 0 0 1 8.7 6.2h6.6a2 2 0 0 1 1.9 1.4L19 13" />
                 <rect x="3" y="13" width="18" height="5.5" rx="2" />
                 <circle cx="7.5" cy="15.8" r="1" />
                 <circle cx="16.5" cy="15.8" r="1" />
-              </svg>
-              <span class="sidebar-label text-[13.5px]">Carros</span>
-            </button>
-
-            <button type="button" class="hc-nav-item" data-module="automacao" data-tooltip="Casa & IoT">
-              <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+              </svg></span>
+            <span class="sidebar-label text-[13.5px]">Carros</span>
+          </button>
+          <button type="button" class="hc-nav-item" data-module="automacao" data-tooltip="Casa & IoT">
+            <span class="nav-pill"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M13 2 4.5 13.5H12L11 22l8.5-11.5H12L13 2Z" />
-              </svg>
-              <span class="sidebar-label text-[13.5px]">Casa &amp; IoT</span>
-            </button>
-
-            <button type="button" class="hc-nav-item" data-module="planos" data-tooltip="Planos">
-              <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+              </svg></span>
+            <span class="sidebar-label text-[13.5px]">Casa &amp; IoT</span>
+          </button>
+          <button type="button" class="hc-nav-item" data-module="planos" data-tooltip="Planos">
+            <span class="nav-pill"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
                 <rect x="3.5" y="4.5" width="17" height="16" rx="3" />
                 <path d="M8 2.5v4" />
                 <path d="M16 2.5v4" />
                 <path d="M3.5 9.5h17" />
                 <path d="M8.5 14h2" />
                 <path d="M13.5 14h2" />
-              </svg>
-              <span class="sidebar-label text-[13.5px]">Planos</span>
-            </button>
-
-            <button type="button" class="hc-nav-item" data-module="cofre" data-tooltip="Cofre">
-              <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+              </svg></span>
+            <span class="sidebar-label text-[13.5px]">Planos</span>
+          </button>
+          <button type="button" class="hc-nav-item" data-module="cofre" data-tooltip="Cofre">
+            <span class="nav-pill"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M3.5 7.5A2.5 2.5 0 0 1 6 5h4l2 2.5h6A2.5 2.5 0 0 1 20.5 10v7.5A2.5 2.5 0 0 1 18 20H6a2.5 2.5 0 0 1-2.5-2.5v-10Z" />
-              </svg>
-              <span class="sidebar-label text-[13.5px]">Cofre</span>
-              <span class="sidebar-badge">3</span>
-            </button>
-          </div>
-        </div>
-
-        <!-- BLOCO 3 (RODAPÉ DA BARRA): PERFIS & CONFIGURAÇÕES -->
-        <div class="space-y-1.5 pt-6 mt-4 border-t border-white/[0.06]">
+              </svg><span class="sidebar-badge">3</span></span>
+            <span class="sidebar-label text-[13.5px]">Cofre</span>
+          </button>
           <button type="button" class="hc-nav-item" data-module="perfis" data-tooltip="Perfis">
-            <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+            <span class="nav-pill"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
               <circle cx="12" cy="12" r="9" />
               <circle cx="12" cy="9.5" r="3" />
               <path d="M6.8 18.2c1.2-2.2 3.1-3.2 5.2-3.2s4 1 5.2 3.2" />
-            </svg>
+            </svg></span>
             <span class="sidebar-label text-[13.5px]">Perfis</span>
           </button>
-
           <button type="button" class="hc-nav-item" data-module="configuracoes" data-tooltip="Configurações">
-            <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+            <span class="nav-pill"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
               <circle cx="12" cy="12" r="3" />
               <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z" />
-            </svg>
+            </svg></span>
             <span class="sidebar-label text-[13.5px]">Configurações</span>
           </button>
-        </div>
-      </nav>
+          <div class="hc-arc-espaco"></div>
+        </nav>
+      </div>
     </aside>
 
     <!-- ÁREA PRINCIPAL DO APLICATIVO -->
@@ -3619,6 +3576,7 @@
       function openMobileSidebar() {
         sidebarEl.classList.add('mobile-open');
         mobileBackdrop.classList.remove('hidden');
+        requestAnimationFrame(() => centralizarAtivo(false));
       }
 
       btnMobileMenu.addEventListener('click', openMobileSidebar);
@@ -3633,6 +3591,84 @@
 
       btnToggleSidebar.addEventListener('click', toggleSidebarCollapsed);
       btnTopbarSidebarToggle.addEventListener('click', toggleSidebarCollapsed);
+
+      // ---- Menu em arco: posiciona os itens na curva conforme a rolagem ----
+      const arcoTrilho = sidebarEl.querySelector('.hc-arc-trilho');
+      const arcoBase = sidebarEl.querySelector('.hc-arc-base');
+      const arcoBrilho = sidebarEl.querySelector('.hc-arc-brilho');
+      let arcoRaf = 0;
+
+      function desenharArco() {
+        arcoRaf = 0;
+        const H = arcoTrilho ? arcoTrilho.clientHeight : 0;
+        if (!H) return;
+        const recolhido = sidebarEl.classList.contains('is-collapsed') && window.innerWidth > 900;
+        const bojo = recolhido ? 40 : 62; // quanto o meio do arco avança para a direita
+        const R = Math.max(H * 0.9, 260);
+        const meio = H / 2;
+        const desloc = (dy) => {
+          const a = Math.min(Math.abs(dy), R);
+          return bojo - (R - Math.sqrt(R * R - a * a));
+        };
+        const topo = arcoTrilho.getBoundingClientRect().top;
+        let foco = null;
+        let menor = Infinity;
+        let dyAtivo = null;
+        navButtons.forEach((btn) => {
+          const r = btn.getBoundingClientRect();
+          const dy = r.top + r.height / 2 - topo - meio;
+          const x = desloc(dy);
+          const t = Math.min(Math.abs(dy) / meio, 1);
+          btn.style.transform = `translateX(${x.toFixed(1)}px) scale(${(1 - 0.14 * t).toFixed(3)})`;
+          btn.style.opacity = (1 - 0.5 * t).toFixed(2);
+          btn.style.setProperty('--arc-x', `${x.toFixed(1)}px`);
+          if (Math.abs(dy) < menor) { menor = Math.abs(dy); foco = btn; }
+          if (btn.classList.contains('is-active')) dyAtivo = dy;
+        });
+        navButtons.forEach((b) => b.classList.toggle('is-foco', b === foco));
+
+        // A linha passa pelo centro das pílulas (padding 10px + metade da pílula)
+        const cx = 10 + 23;
+        const ponto = (y) => `${(cx + desloc(y - meio)).toFixed(1)},${y.toFixed(1)}`;
+        const pts = [];
+        for (let y = -20; y <= H + 20; y += 6) pts.push(ponto(y));
+        arcoBase.setAttribute('d', `M${pts.join(' L')}`);
+        if (dyAtivo !== null && Math.abs(dyAtivo) < meio) {
+          const yA = meio + dyAtivo;
+          const seg = [];
+          for (let y = yA - 34; y <= yA + 34; y += 4) seg.push(ponto(y));
+          arcoBrilho.setAttribute('d', `M${seg.join(' L')}`);
+        } else {
+          arcoBrilho.setAttribute('d', '');
+        }
+      }
+
+      function pedirArco() {
+        if (!arcoRaf) arcoRaf = requestAnimationFrame(desenharArco);
+      }
+
+      function centralizarAtivo(suave) {
+        const btn = navButtons.find((b) => b.classList.contains('is-active'));
+        if (!btn || !arcoTrilho || !arcoTrilho.clientHeight) return;
+        const alvo = btn.offsetTop - (arcoTrilho.clientHeight - btn.offsetHeight) / 2;
+        arcoTrilho.scrollTo({ top: Math.max(0, alvo), behavior: suave ? 'smooth' : 'auto' });
+        pedirArco();
+      }
+
+      if (arcoTrilho) {
+        arcoTrilho.addEventListener('scroll', pedirArco, { passive: true });
+        window.addEventListener('resize', pedirArco);
+        if (window.ResizeObserver) {
+          let altura = 0;
+          new ResizeObserver(() => {
+            const h = arcoTrilho.clientHeight;
+            if (h && !altura) centralizarAtivo(false);
+            altura = h;
+            pedirArco();
+          }).observe(sidebarEl);
+        }
+        sidebarEl.addEventListener('transitionend', pedirArco);
+      }
 
       // Metadados dos módulos do Home Center
       const MODULE_META = {
@@ -3694,6 +3730,7 @@
           btn.classList.toggle('is-active', isActive);
           btn.setAttribute('aria-current', isActive ? 'page' : 'false');
         });
+        centralizarAtivo(true);
 
         closeMobileSidebar();
 
