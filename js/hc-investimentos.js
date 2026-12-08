@@ -109,9 +109,94 @@
       </div>`;
   }
 
+  /* ---------- Metas (do casal ou pessoais) ---------- */
+  const metas = () => store.metas(ctx.perfil);
+  const corDono = (k) => (k === 'casal' ? 'rgb(var(--hc-accent-rgb))' : ctx.corPerfil(k));
+  const ordinal = (n) => `${n}ª`;
+
+  function progressoDaMeta(e) {
+    const partes = store.partesMeta(e);
+    const total = partes.reduce((s, p) => s + Math.max(0, p.saldo), 0);
+    const alvo = e.meta.alvo || 0;
+    const pct = alvo ? Math.min(100, Math.round((total / alvo) * 100)) : 0;
+    const falta = Math.max(0, alvo - total);
+    let porMes = null;
+    if (e.meta.prazo && falta) {
+      const atual = util.mesAtual();
+      const meses = Math.max(1, (Number(e.meta.prazo.slice(0, 4)) - Number(atual.slice(0, 4))) * 12 + Number(e.meta.prazo.slice(5, 7)) - Number(atual.slice(5, 7)));
+      porMes = Math.ceil(falta / meses);
+    }
+    // Soma por pessoa (Casal / cada perfil)
+    const porDono = {};
+    partes.forEach((p) => { porDono[p.dono] = (porDono[p.dono] || 0) + Math.max(0, p.saldo); });
+    return { partes, total, alvo, pct, falta, porMes, porDono, concluida: Boolean(alvo) && total >= alvo };
+  }
+
+  /** Saldo pessoal (do outro ou meu) que entra nas metas do casal, sem repetir conta. */
+  function compartilhadoNoCasal(listaVisivel) {
+    const vistos = new Set(listaVisivel.map((c) => c.id));
+    let soma = 0;
+    store.metas('casal').forEach((e) => store.partesMeta(e).forEach((p) => {
+      if (vistos.has(p.contaId)) return;
+      vistos.add(p.contaId);
+      soma += Math.max(0, p.saldo);
+    }));
+    return soma;
+  }
+
+  function htmlMetas() {
+    const lista = metas();
+    const agora = lista.find((e) => !progressoDaMeta(e).concluida);
+    const card = (e, i) => {
+      const r = progressoDaMeta(e);
+      const status = r.concluida ? '<span class="hc-chip hc-chip-ok">Concluída</span>'
+        : e === agora ? '<span class="hc-chip hc-accent-text">Agora</span>' : '<span class="hc-chip">Depois</span>';
+      const donos = Object.entries(r.porDono).filter(([, v]) => v > 0);
+      return `
+        <article class="hc-panel p-4 min-w-0${e === agora ? ' ring-1 ring-[rgba(var(--hc-accent-rgb),0.35)]' : ''}">
+          <div class="flex items-start gap-3">
+            <span class="w-9 h-9 rounded-xl flex items-center justify-center shrink-0 text-[13px] font-bold hc-accent-text" style="background:rgba(var(--hc-accent-rgb),0.12)">${ordinal(i + 1)}</span>
+            <button type="button" class="min-w-0 flex-1 text-left" data-acao="editar-meta" data-id="${esc(e.id)}">
+              <span class="block text-[14px] font-semibold text-white truncate">${esc(e.nome)}</span>
+              <span class="block text-[11px] text-white/50 truncate">${e.escopo === 'casal' ? 'Meta do casal' : `Meta de ${esc(nomePerfil(e.escopo))}`}${e.meta.prazo ? ` · até ${esc(nomeMesCurto(e.meta.prazo))}/${esc(e.meta.prazo.slice(2, 4))}` : ''} · ${plural(r.partes.length, 'investimento', 'investimentos')}</span>
+            </button>
+            ${status}
+          </div>
+          <div class="flex items-baseline justify-between gap-2 mt-3">
+            <span class="text-lg font-bold text-white hc-money">${brl(r.total)}</span>
+            <span class="text-[12px] text-white/55">de <span class="hc-money">${brl(r.alvo)}</span> · ${r.pct}%</span>
+          </div>
+          <div class="flex h-2.5 rounded-full overflow-hidden bg-white/[0.07] mt-1.5">
+            ${r.alvo ? donos.map(([k, v]) => `<span style="width:${Math.min(100, (v / r.alvo) * 100)}%;background:${corDono(k)}" title="${esc(nomePerfil(k))}: ${esc(brl(v))}"></span>`).join('') : ''}
+          </div>
+          <div class="flex flex-wrap gap-x-3 gap-y-1 mt-2 text-[11px] text-white/60">
+            ${donos.length ? donos.map(([k, v]) => `<span class="inline-flex items-center gap-1"><i class="w-2 h-2 rounded-full inline-block" style="background:${corDono(k)}"></i>${esc(nomePerfil(k))} <span class="hc-money text-white/80">${brl(v)}</span></span>`).join('') : '<span>Escolha os investimentos que somam nesta meta.</span>'}
+          </div>
+          ${!r.concluida && r.falta ? `<p class="text-[11px] text-white/45 mt-1.5">Faltam <span class="hc-money">${brl(r.falta)}</span>${r.porMes ? ` · guardar <span class="hc-money">${brl(r.porMes)}</span>/mês` : ''}</p>` : ''}
+          <div class="flex justify-end gap-1 mt-2">
+            ${i > 0 ? `<button type="button" class="hc-icon-btn" data-acao="meta-subir" data-id="${esc(e.id)}" aria-label="Fazer antes">${ui.icone('esq', 'w-3.5 h-3.5 rotate-90')}</button>` : ''}
+            ${i < lista.length - 1 ? `<button type="button" class="hc-icon-btn" data-acao="meta-descer" data-id="${esc(e.id)}" aria-label="Fazer depois">${ui.icone('dir', 'w-3.5 h-3.5 rotate-90')}</button>` : ''}
+          </div>
+        </article>`;
+    };
+    return `
+      <section class="space-y-3">
+        <div class="hc-panel px-4 py-3 sm:px-5 flex items-center justify-between gap-3">
+          <div class="min-w-0">
+            <h2 class="text-sm font-semibold text-white">Metas</h2>
+            <p class="text-[11px] text-white/50">Uma de cada vez: primeiro a de cima, depois a próxima.</p>
+          </div>
+          <button type="button" class="hc-btn hc-btn-sm shrink-0" data-acao="nova-meta">${ui.icone('alvo', 'w-3.5 h-3.5')} Nova meta</button>
+        </div>
+        ${lista.length ? `<div class="grid grid-cols-1 md:grid-cols-2 gap-3">${lista.map(card).join('')}</div>` : `
+          <div class="hc-panel p-4 text-sm text-white/60">Crie metas como <b class="text-white/85">Primeiros R$ 100 mil</b> (do casal) e depois <b class="text-white/85">Viagem</b>. Cada um escolhe quais investimentos somam.</div>`}
+      </section>`;
+  }
+
   function htmlResumo(lista) {
     const mes = util.mesAtual();
-    const total = lista.reduce((s, c) => s + store.saldoConta(c.id), 0);
+    const doCasal = ctx.perfil === 'casal' ? compartilhadoNoCasal(lista) : 0;
+    const total = lista.reduce((s, c) => s + store.saldoConta(c.id), 0) + doCasal;
     const t = totaisDoMes(lista, mes);
     const card = (titulo, valor, nota, cor) => `
       <div class="hc-panel p-4">
@@ -121,7 +206,7 @@
       </div>`;
     return `
       <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
-        ${card('Patrimônio investido', brl(total), plural(lista.length, 'investimento', 'investimentos'))}
+        ${card(ctx.perfil === 'casal' ? 'Patrimônio do casal' : 'Patrimônio investido', brl(total), doCasal ? `inclui <span class="hc-money">${brl(doCasal)}</span> pessoais nas metas` : plural(lista.length, 'investimento', 'investimentos'))}
         ${card(`Aportes em ${nomeMesCurto(mes)}`, brl(t.aportes), 'entrou nos investimentos', 'text-emerald-300')}
         ${card(`Resgates em ${nomeMesCurto(mes)}`, brl(t.resgates), 'voltou para as contas', t.resgates ? 'text-amber-200' : 'text-white')}
         ${card(`Rendimento em ${nomeMesCurto(mes)}`, sinal(t.rendimento), t.rendimento ? 'pelo saldo atualizado' : 'atualize o saldo no fim do mês', corSinal(t.rendimento))}
@@ -234,21 +319,25 @@
     const cabecalho = `
       <section class="hc-panel px-4 py-3 sm:px-5 flex items-center justify-between gap-3">
         <div class="min-w-0">
-          <h2 class="text-sm font-semibold text-white">Seus investimentos</h2>
-          <p class="text-[11px] text-white/50 truncate">Aportes e resgates chegam pelo extrato do Financeiro</p>
+          <h2 class="text-sm font-semibold text-white">${ctx.perfil === 'casal' ? 'Visão do casal' : `Visão de ${esc(nomePerfil(ctx.perfil))}`}</h2>
+          <p class="text-[11px] text-white/50 truncate">${ctx.perfil === 'casal' ? 'Investimentos do casal e metas a dois · troque a visão no botão do topo' : 'Seus investimentos + os do casal · troque a visão no botão do topo'}</p>
         </div>
         <button type="button" class="hc-btn hc-btn-accent hc-btn-sm shrink-0" data-acao="novo">${ui.icone('mais', 'w-3.5 h-3.5')} Novo</button>
       </section>`;
-    const corpo = lista.length
-      ? `${htmlResumo(lista)}${htmlEvolucao(lista)}<div class="grid grid-cols-1 md:grid-cols-2 gap-3">${lista.map(htmlCard).join('')}</div>`
+    const temMetas = metas().length > 0;
+    const corpo = lista.length || temMetas
+      ? `${htmlResumo(lista)}${htmlMetas()}${lista.length ? `${htmlEvolucao(lista)}<div class="grid grid-cols-1 md:grid-cols-2 gap-3">${lista.map(htmlCard).join('')}</div>` : htmlVazio()}`
       : htmlVazio();
-    vp.innerHTML = `<div id="inv-root" class="${entrada ? 'module-enter ' : ''}space-y-4">${lista.length ? cabecalho : ''}${corpo}</div>`;
+    vp.innerHTML = `<div id="inv-root" class="${entrada ? 'module-enter ' : ''}space-y-4">${lista.length || temMetas ? cabecalho : ''}${corpo}</div>`;
     raiz = vp.querySelector('#inv-root');
     raiz.addEventListener('click', aoClicar);
     vp.scrollTop = entrada ? 0 : rolagem;
   }
 
-  const redesenhar = () => { if (estaNaTela()) render(false); };
+  const redesenhar = () => {
+    store.atualizarParciaisMetas();
+    if (estaNaTela()) render(false);
+  };
 
   /* ------------------------------------------------------------------------
      FORMULÁRIOS
@@ -494,6 +583,125 @@
     });
   }
 
+  /** Nova meta ou editar. Cada um marca os próprios investimentos; o do outro aparece só com o saldo. */
+  function abrirMeta(e) {
+    const nova = !e;
+    const m = (e && e.meta) || { alvo: 0, prazo: null, contas: [], parciais: {} };
+    const escopos = store.escoposPermitidos(ctx.perfil, e ? e.escopo : null);
+    const escopoPadrao = e ? e.escopo : (ctx.perfil === 'casal' ? 'casal' : ctx.perfil);
+    const meus = store.contasLancaveis(ctx.perfil).filter((c) => c.tipo === 'investimento');
+    const idsMeus = new Set(meus.map((c) => c.id));
+    const doOutro = store.partesMeta(e || { meta: m }).filter((p) => !idsMeus.has(p.contaId));
+    const marcado = (c) => (nova ? c.dono === 'casal' || (escopoPadrao !== 'casal' && c.dono === escopoPadrao) : m.contas.includes(c.id));
+    ui.modal({
+      titulo: nova ? 'Nova meta' : 'Editar meta',
+      subtitulo: 'Escolha quais investimentos somam. Numa meta do casal, um investimento pessoal mostra ao outro só o nome e o saldo.',
+      corpo: `
+        <form class="space-y-3">
+          <label class="block"><span class="hc-label">Nome</span>
+            <input class="hc-field" name="nome" required maxlength="60" placeholder="Ex.: Primeiros R$ 100 mil, Viagem" value="${esc(e ? e.nome : '')}" data-foco></label>
+          <div class="grid grid-cols-2 gap-3">
+            <label class="block"><span class="hc-label">Valor da meta</span>
+              <input class="hc-field" name="alvo" inputmode="numeric" data-dinheiro autocomplete="off" placeholder="100.000,00" required value="${m.alvo ? util.centavosParaTexto(m.alvo) : ''}"></label>
+            <label class="block"><span class="hc-label">Até quando (opcional)</span>
+              <input class="hc-field" type="month" name="prazo" value="${esc(m.prazo || '')}"></label>
+          </div>
+          <label class="block"><span class="hc-label">De quem é a meta</span>
+            <select class="hc-field" name="escopo">${escopos.map((k) => opcao(k, k === 'casal' ? 'Do casal (os dois veem)' : `Só de ${nomePerfil(k)}`, escopoPadrao)).join('')}</select></label>
+          <fieldset>
+            <span class="hc-label">Investimentos que somam</span>
+            <div class="space-y-1.5 mt-1 max-h-56 overflow-y-auto hc-scroll pr-1">
+              ${meus.length ? meus.map((c) => `
+                <label class="flex items-center gap-2.5 text-[13px] text-white/85 cursor-pointer" data-inv-dono="${esc(c.dono)}">
+                  <input type="checkbox" class="hc-check" name="contas" value="${esc(c.id)}"${marcado(c) ? ' checked' : ''}>
+                  <span class="min-w-0 flex-1 truncate">${esc(c.nome)} <span class="text-white/45">· ${esc(nomePerfil(c.dono))}</span></span>
+                  <span class="hc-money text-white/60 text-[12px]">${brl(store.saldoConta(c.id))}</span>
+                </label>`).join('') : '<p class="text-xs text-white/50">Cadastre um investimento primeiro.</p>'}
+              ${doOutro.map((p) => `
+                <div class="flex items-center gap-2.5 text-[13px] text-white/55">
+                  <input type="checkbox" class="hc-check" checked disabled>
+                  <span class="min-w-0 flex-1 truncate">${esc(p.nome)} <span class="text-white/40">· de ${esc(nomePerfil(p.dono))} (só ${p.dono === 'casal' ? 'quem enxerga' : 'o dono'} tira)</span></span>
+                  <span class="hc-money text-[12px]">${brl(p.saldo)}</span>
+                </div>`).join('')}
+            </div>
+            <p class="text-[11px] text-white/45 mt-1.5" data-aviso-pessoal></p>
+          </fieldset>
+          <div class="flex flex-wrap justify-between gap-2 pt-2">
+            ${nova ? '<span></span>' : `<button type="button" class="hc-btn hc-btn-danger" data-excluir>${ui.icone('lixo', 'w-3.5 h-3.5')} Excluir meta</button>`}
+            <div class="flex gap-2">
+              <button type="button" class="hc-btn" data-cancelar>Cancelar</button>
+              <button type="submit" class="hc-btn hc-btn-accent">${nova ? 'Criar meta' : 'Salvar'}</button>
+            </div>
+          </div>
+        </form>`,
+      aoMontar: (painel, fechar) => {
+        const form = painel.querySelector('form');
+        painel.querySelector('[data-cancelar]').addEventListener('click', fechar);
+        const aviso = form.querySelector('[data-aviso-pessoal]');
+        const atualizarAviso = () => {
+          const escopo = form.elements.escopo.value;
+          const pessoais = [...form.querySelectorAll('input[name="contas"]:checked')]
+            .filter((x) => x.closest('[data-inv-dono]').dataset.invDono !== 'casal');
+          aviso.textContent = escopo === 'casal' && pessoais.length
+            ? `${plural(pessoais.length, 'investimento pessoal entra', 'investimentos pessoais entram')} nesta meta: o outro verá o nome e o saldo, mais nada.`
+            : '';
+        };
+        form.addEventListener('change', atualizarAviso);
+        atualizarAviso();
+        const excluir = painel.querySelector('[data-excluir]');
+        if (excluir) {
+          excluir.addEventListener('click', async () => {
+            const ok = await ui.confirmar({ titulo: 'Excluir meta?', mensagem: `"${e.nome}" sai das metas. Os investimentos continuam como estão.`, rotulo: 'Excluir', perigo: true });
+            if (!ok) return;
+            const usada = store.transacoes().some((t) => t.entidadeId === e.id);
+            if (usada) store.salvarEntidade(Object.assign({}, e, { meta: null })); // continua como caixinha no Financeiro
+            else store.removerEntidade(e.id);
+            fechar();
+            ctx.toast('Meta excluída.');
+            redesenhar();
+          });
+        }
+        form.addEventListener('submit', (ev) => {
+          ev.preventDefault();
+          const nome = String(form.elements.nome.value || '').trim();
+          const alvo = Math.abs(util.lerValor(form.elements.alvo.value) || 0);
+          if (!nome || !alvo) { ctx.toast('Dê um nome e um valor para a meta.'); return; }
+          const escolhidas = [...form.querySelectorAll('input[name="contas"]:checked')].map((x) => x.value);
+          const contas = escolhidas.concat(doOutro.map((p) => p.contaId));
+          const ordem = nova ? metas().reduce((mx, x) => Math.max(mx, x.meta.ordem), 0) + 1 : m.ordem;
+          const parciais = {};
+          contas.forEach((id) => { parciais[id] = m.parciais[id] || {}; });
+          store.salvarEntidade({
+            id: e ? e.id : undefined,
+            nome,
+            tipo: 'caixinha',
+            escopo: form.elements.escopo.value,
+            meta: { alvo, prazo: form.elements.prazo.value || null, ordem, contas, parciais },
+          });
+          store.atualizarParciaisMetas();
+          fechar();
+          ctx.toast(nova ? `Meta "${nome}" criada.` : 'Meta salva.');
+          redesenhar();
+        });
+      },
+    });
+  }
+
+  /** Troca a ordem de duas metas vizinhas (a de cima é a que vale "agora"). */
+  function moverMeta(id, passo) {
+    const lista = metas();
+    const i = lista.findIndex((x) => x.id === id);
+    const j = i + passo;
+    if (i < 0 || j < 0 || j >= lista.length) return;
+    store.emLote(() => {
+      lista.forEach((x, k) => {
+        const ordem = k === i ? j + 1 : k === j ? i + 1 : k + 1;
+        if (x.meta.ordem !== ordem) store.salvarEntidade(Object.assign({}, x, { meta: Object.assign({}, x.meta, { ordem }) }));
+      });
+    });
+    redesenhar();
+  }
+
   /* ------------------------------------------------------------------------
      EVENTOS
      ------------------------------------------------------------------------ */
@@ -509,6 +717,10 @@
       case 'resgate': if (c) abrirMovimento(c, 'resgate'); break;
       case 'saldo': if (c) abrirSaldo(c); break;
       case 'meses': estado.meses = Number(valor) || 6; render(false); break;
+      case 'nova-meta': abrirMeta(null); break;
+      case 'editar-meta': { const e = store.entidade(id); if (e) abrirMeta(e); break; }
+      case 'meta-subir': moverMeta(id, -1); break;
+      case 'meta-descer': moverMeta(id, 1); break;
       default: break;
     }
   }
@@ -519,6 +731,7 @@
   HC.investimentos = {
     montar(contexto) {
       ctx = contexto;
+      store.atualizarParciaisMetas(); // saldo novo dos meus investimentos nas metas do casal
       render(true);
     },
     _movimentos: movimentos,

@@ -987,6 +987,7 @@
     estado.filtro = Object.assign(filtroVazio(), { conta: c.contaId });
     render(false);
     ctx.viewport.scrollTop = 0;
+    if (store.atualizarParciaisMetas) store.atualizarParciaisMetas(); // aportes novos entram nas metas
     ctx.toast(`Conciliação aplicada: ${plural(nConciliados, 'conciliado', 'conciliados')}, ${plural(nNovos, 'novo importado', 'novos importados')}${nMovidos ? `, ${plural(nMovidos, 'movido', 'movidos')} para o mês da fatura` : ''}${nParcelas ? `, ${plural(nParcelas, 'parcela identificada', 'parcelas identificadas')}` : ''}${trocar.length ? `, ${plural(trocar.length, 'recarga estimada trocada', 'recargas estimadas trocadas')} pelo valor real` : ''}.`);
   }
 

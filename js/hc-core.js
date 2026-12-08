@@ -489,6 +489,35 @@
     };
   }
 
+  /**
+   * Meta de investimento (dentro de uma entidade "caixinha"):
+   *   alvo, prazo, ordem, contas (investimentos que somam) e parciais
+   *   (nome/dono/saldo de cada investimento, para quem não enxerga a conta —
+   *   ex.: a caixinha pessoal de um entrando na meta do casal).
+   */
+  function limparMeta(m) {
+    const parciais = {};
+    Object.entries((m && m.parciais) || {}).forEach(([id, x]) => {
+      if (!x || typeof x !== 'object') return;
+      parciais[id] = {
+        nome: String(x.nome || '').slice(0, 60),
+        dono: ESCOPOS.includes(x.dono) ? x.dono : 'casal',
+        saldo: Math.round(Number(x.saldo) || 0),
+        em: x.em || null,
+      };
+    });
+    const contas = Array.from(new Set(Array.isArray(m && m.contas) ? m.contas.filter((id) => typeof id === 'string') : []));
+    contas.forEach((id) => { if (!parciais[id]) parciais[id] = { nome: '', dono: 'casal', saldo: 0, em: null }; });
+    Object.keys(parciais).forEach((id) => { if (!contas.includes(id)) delete parciais[id]; });
+    return {
+      alvo: Math.max(0, Math.round(Number(m && m.alvo) || 0)),
+      prazo: /^\d{4}-\d{2}$/.test((m && m.prazo) || '') ? m.prazo : null,
+      ordem: Math.max(0, Math.round(Number(m && m.ordem) || 0)),
+      contas,
+      parciais,
+    };
+  }
+
   function upsert(lista, item) {
     const i = lista.findIndex((x) => x.id === item.id);
     if (i > -1) lista[i] = item;
@@ -571,6 +600,57 @@
       if (!c || !c.invest) return;
       const inv = Object.assign({}, c.invest, { ajustes: (c.invest.ajustes || []).filter((a) => a.id !== ajusteId) });
       store.salvarConta(Object.assign({}, c, { invest: inv }));
+    },
+    /* ---------- Metas de investimento (do casal ou pessoais) ---------- */
+    metas: (perfil) => D().entidades
+      .filter((e) => e.tipo === 'caixinha' && e.meta && podeVer(e.escopo, perfil))
+      .sort((a, b) => a.meta.ordem - b.meta.ordem || a.nome.localeCompare(b.nome)),
+    /** Quanto cada investimento põe na meta: ao vivo se a conta está aqui, senão o último saldo publicado pelo dono. */
+    partesMeta(e) {
+      const m = e && e.meta;
+      if (!m) return [];
+      return m.contas.map((id) => {
+        const c = D().contas.find((x) => x.id === id);
+        if (c) return { contaId: id, nome: c.nome, dono: c.dono, saldo: store.saldoConta(id), aoVivo: true };
+        const p = m.parciais[id] || {};
+        return { contaId: id, nome: p.nome || 'Investimento', dono: p.dono || 'casal', saldo: p.saldo || 0, aoVivo: false, em: p.em };
+      });
+    },
+    /**
+     * Publica o saldo dos investimentos que este aparelho enxerga dentro das metas
+     * (para o outro ver o total da meta do casal sem receber a conta pessoal).
+     * Também tira da meta investimento que foi apagado.
+     */
+    atualizarParciaisMetas() {
+      const d = D();
+      const agora = new Date().toISOString();
+      let mudouAlgo = false;
+      d.entidades.forEach((e) => {
+        if (e.tipo !== 'caixinha' || !e.meta) return;
+        if (slotSessao && !podeVer(e.escopo, slotSessao)) return;
+        const m = e.meta;
+        const manter = [];
+        m.contas.forEach((id) => {
+          const c = d.contas.find((x) => x.id === id);
+          const p = m.parciais[id] || {};
+          if (!c) {
+            // Conta que eu deveria enxergar e não existe mais → saiu da meta
+            const minha = !slotSessao || p.dono === 'casal' || p.dono === slotSessao;
+            if (minha && p.em) { mudouAlgo = true; delete m.parciais[id]; return; }
+            manter.push(id);
+            return;
+          }
+          manter.push(id);
+          const saldo = store.saldoConta(id);
+          if (p.saldo !== saldo || p.nome !== c.nome || p.dono !== c.dono) {
+            m.parciais[id] = { nome: c.nome, dono: c.dono, saldo, em: agora };
+            mudouAlgo = true;
+          }
+        });
+        m.contas = manter;
+      });
+      if (mudouAlgo) mudou();
+      return mudouAlgo;
     },
     usoConta: (id) => D().transacoes.filter((t) => t.contaId === id || t.contaDestinoId === id).length,
     saldoConta(id) {
@@ -760,6 +840,10 @@
         tipo: TIPOS_ENTIDADE.some((t) => t.id === e.tipo) ? e.tipo : 'projeto',
         escopo: ESCOPOS.includes(e.escopo) ? e.escopo : 'casal',
       };
+      // Caixinha / meta com valor-alvo (aba Investimentos): guarda a meta junto
+      const antes = D().entidades.find((x) => x.id === limpo.id);
+      const meta = e.meta === null ? null : (e.meta || (antes && antes.meta)); // null = deixou de ser meta
+      if (limpo.tipo === 'caixinha' && meta) limpo.meta = limparMeta(meta);
       if (e.exemplo) limpo.exemplo = true;
       upsert(D().entidades, limpo);
       mudou();

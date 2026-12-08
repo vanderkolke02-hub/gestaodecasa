@@ -2143,13 +2143,13 @@
        ====================================================================== -->
   <!-- Nuvem (Supabase): biblioteca oficial + configuração do projeto -->
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-  <script src="js/hc-config.js?v=202612080939"></script>
-  <script src="js/hc-core.js?v=202612080939"></script>
-  <script src="js/hc-nuvem.js?v=202612080939"></script>
-  <script src="js/hc-financeiro.js?v=202612080939"></script>
-  <script src="js/hc-cofre.js?v=202612080939"></script>
-  <script src="js/hc-compras.js?v=202612080939"></script>
-  <script src="js/hc-investimentos.js?v=202612080939"></script>
+  <script src="js/hc-config.js?v=202612081022"></script>
+  <script src="js/hc-core.js?v=202612081022"></script>
+  <script src="js/hc-nuvem.js?v=202612081022"></script>
+  <script src="js/hc-financeiro.js?v=202612081022"></script>
+  <script src="js/hc-cofre.js?v=202612081022"></script>
+  <script src="js/hc-compras.js?v=202612081022"></script>
+  <script src="js/hc-investimentos.js?v=202612081022"></script>
 
   <!-- ======================================================================
        MOTOR WEBGL + SEQUÊNCIA CINEMATOGRÁFICA DE 6 ATOS + INTERAÇÕES DE UI
@@ -3794,6 +3794,8 @@
 
         // Recarga automática dos vales (só grava quando chega o dia do crédito)
         if (temDados() && window.HC.store.gerarRecargas) window.HC.store.gerarRecargas();
+        // Saldo dos meus investimentos que estão nas metas do casal (o outro vê o total)
+        if (temDados() && window.HC.store.atualizarParciaisMetas) window.HC.store.atualizarParciaisMetas();
 
         // Módulos já construídos de verdade
         if (currentModule === 'financeiro' && temDados() && window.HC.financeiro) {
