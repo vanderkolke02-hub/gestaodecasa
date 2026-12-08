@@ -865,6 +865,13 @@
     ctx.viewport.scrollTop = 0;
   }
 
+  /** Descrição do lançamento com a parcela que o extrato mostra e ele ainda não tem (ou null). */
+  function parcelaQueFalta(e) {
+    const p = lerParcela(e.linha.descricao, e.linha.dataCompra || e.linha.data);
+    if (!p || lerParcela(e.t.descricao, e.t.dataCompra || e.t.data)) return null;
+    return `${e.t.descricao} ${String(p.n).padStart(2, '0')}/${String(p.total).padStart(2, '0')}`;
+  }
+
   function aplicarConciliacao() {
     const c = estado.conc;
     if (!c) return;
@@ -873,6 +880,7 @@
     let nConciliados = 0;
     let nNovos = 0;
     let nMovidos = 0;
+    let nParcelas = 0;
     const trocar = c.trocarRecarga ? recargasParaTrocar(c) : [];
     store.emLote(() => {
       trocar.forEach((t) => store.removerTransacao(t.id));
@@ -883,10 +891,13 @@
         const mudaMes = e.linha.dataCompra && t.data !== e.linha.data
           ? { data: e.linha.data, dataCompra: t.dataCompra || e.linha.dataCompra }
           : null;
-        if (e.jaConciliado && !mudaMes) return;
-        store.salvarTransacao(Object.assign({}, t, { status: 'conciliado', importRef: t.importRef || e.linha.ref || null }, mudaMes || {}));
+        // Fatura lida de novo trazendo a parcela ("03/10") que o lançamento não tinha: acrescenta na descrição
+        const novaDesc = parcelaQueFalta(e);
+        if (e.jaConciliado && !mudaMes && !novaDesc) return;
+        store.salvarTransacao(Object.assign({}, t, { status: 'conciliado', importRef: t.importRef || e.linha.ref || null }, mudaMes || {}, novaDesc ? { descricao: novaDesc } : {}));
         if (!e.jaConciliado) nConciliados += 1;
-        else nMovidos += 1;
+        else if (mudaMes) nMovidos += 1;
+        if (novaDesc) nParcelas += 1;
       });
       c.resultado.novos.forEach((n) => {
         if (!c.selecionados.has(n.i)) return;
@@ -928,7 +939,7 @@
     estado.filtro = Object.assign(filtroVazio(), { conta: c.contaId });
     render(false);
     ctx.viewport.scrollTop = 0;
-    ctx.toast(`Conciliação aplicada: ${plural(nConciliados, 'conciliado', 'conciliados')}, ${plural(nNovos, 'novo importado', 'novos importados')}${nMovidos ? `, ${plural(nMovidos, 'movido', 'movidos')} para o mês da fatura` : ''}${trocar.length ? `, ${plural(trocar.length, 'recarga estimada trocada', 'recargas estimadas trocadas')} pelo valor real` : ''}.`);
+    ctx.toast(`Conciliação aplicada: ${plural(nConciliados, 'conciliado', 'conciliados')}, ${plural(nNovos, 'novo importado', 'novos importados')}${nMovidos ? `, ${plural(nMovidos, 'movido', 'movidos')} para o mês da fatura` : ''}${nParcelas ? `, ${plural(nParcelas, 'parcela identificada', 'parcelas identificadas')}` : ''}${trocar.length ? `, ${plural(trocar.length, 'recarga estimada trocada', 'recargas estimadas trocadas')} pelo valor real` : ''}.`);
   }
 
   /* ------------------------------------------------------------------------
@@ -1477,7 +1488,8 @@
     const selecionados = c.selecionados.size;
     // Já conciliados que estão no mês errado (fatura): mudam para o mês do vencimento
     const aMover = r.encontrados.filter((e) => e.jaConciliado && e.linha.dataCompra && e.t.data !== e.linha.data).length;
-    const nadaAFazer = aConciliar + selecionados + aMover === 0;
+    const aParcelar = r.encontrados.filter((e) => e.jaConciliado && parcelaQueFalta(e)).length;
+    const nadaAFazer = aConciliar + selecionados + aMover + aParcelar === 0;
 
     const tile = (titulo, numero, nota, cor) => `
       <div class="p-4 rounded-2xl bg-white/[0.03] border border-white/[0.08]">
@@ -1588,12 +1600,12 @@
             ${c.formato !== 'ofx' ? '<button type="button" class="hc-btn hc-btn-sm" data-acao="conc-inverter" title="Use se as saídas apareceram como entradas (ou o contrário)">Inverter sinais</button>' : ''}
             <button type="button" class="hc-btn hc-btn-sm" data-acao="conc-cancelar">Cancelar</button>
             <button type="button" class="hc-btn hc-btn-accent" data-acao="conc-aplicar"${nadaAFazer ? ' disabled' : ''}>
-              ${nadaAFazer ? 'Nada para aplicar' : `Aplicar · ${aConciliar} + ${selecionados} novo${selecionados === 1 ? '' : 's'}${aMover ? ` · ${aMover} para o mês da fatura` : ''}`}
+              ${nadaAFazer ? 'Nada para aplicar' : `Aplicar · ${aConciliar} + ${selecionados} novo${selecionados === 1 ? '' : 's'}${aMover ? ` · ${aMover} para o mês da fatura` : ''}${aParcelar ? ` · ${aParcelar} com parcela` : ''}`}
             </button>
           </div>
         </div>
         <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 mt-5">
-          ${tile('Encontrados', r.encontrados.length, `${aConciliar} a conciliar · ${jaConciliados} já estavam${aMover ? ` · ${aMover} mudam para o mês da fatura` : ''}`, 'text-emerald-300')}
+          ${tile('Encontrados', r.encontrados.length, `${aConciliar} a conciliar · ${jaConciliados} já estavam${aMover ? ` · ${aMover} mudam para o mês da fatura` : ''}${aParcelar ? ` · ${aParcelar} ganham a parcela` : ''}`, 'text-emerald-300')}
           ${tile('Novos no extrato', r.novos.length, `${selecionados} selecionado${selecionados === 1 ? '' : 's'} para importar`, 'hc-accent-text')}
           ${tile('Sem correspondência', r.semPar.length, 'Pendentes do período fora do extrato', r.semPar.length ? 'text-amber-300' : 'text-white')}
         </div>
