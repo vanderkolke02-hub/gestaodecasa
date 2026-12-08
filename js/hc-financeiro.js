@@ -518,6 +518,20 @@
   }
 
   /** Cruza linhas do extrato com o livro-razão da conta: mesma referência, ou mesmo valor + data próxima + descrição parecida. */
+  /** Referência do extrato desta conta num lançamento (transferência tem uma por lado). */
+  function refDoLado(t, contaId) {
+    if (t.tipo !== 'transferencia') return t.importRef;
+    if (!t.importConta) return null; // transferência antiga: não se sabe de que lado veio
+    return t.importConta === contaId ? t.importRef : t.importRef2;
+  }
+  /** O que gravar ao conciliar um lançamento com uma linha do extrato desta conta. */
+  function refsAoConciliar(t, contaId, ref) {
+    if (t.tipo !== 'transferencia') return { importRef: t.importRef || ref || null };
+    if (!t.importRef) return { importRef: ref || null, importConta: contaId };
+    if (!t.importConta) return t.importRef === ref ? {} : { importRef2: t.importRef2 || ref || null };
+    return t.importConta === contaId ? {} : { importRef2: t.importRef2 || ref || null };
+  }
+
   function cruzar(linhas, contaId) {
     const candidatos = store.transacoes()
       .filter((t) => t.contaId === contaId || t.contaDestinoId === contaId)
@@ -528,7 +542,7 @@
     // 1) Mesma referência (arquivo já importado antes)
     linhas.forEach((l, i) => {
       if (!l.ref) return;
-      const c = candidatos.find((x) => !usados.has(x.t.id) && x.t.importRef === l.ref);
+      const c = candidatos.find((x) => !usados.has(x.t.id) && (x.t.importRef === l.ref || x.t.importRef2 === l.ref));
       if (c) { usados.add(c.t.id); par[i] = c; }
     });
 
@@ -539,7 +553,8 @@
       const pl = util.palavras(l.descricao);
       candidatos.forEach((c) => {
         if (usados.has(c.t.id) || c.v !== l.valor) return;
-        if (c.t.importRef && l.ref && c.t.importRef !== l.ref) return; // já casado com outra linha de extrato
+        const refLado = refDoLado(c.t, contaId);
+        if (refLado && l.ref && refLado !== l.ref) return; // já casado com outra linha de extrato
         // Fatura: compara pela data da compra (a "data" é o mês da fatura)
         const dias = Math.min(
           Math.abs(util.diffDias(c.t.dataCompra || c.t.data, l.dataCompra || l.data)),
@@ -572,6 +587,100 @@
       .sort((a, b) => a.data.localeCompare(b.data));
     return { encontrados, novos, semPar, inicio, fim };
   }
+
+  /* ---------- Transferência entre as próprias contas (valor, nome e banco) ---------- */
+  const BANCOS = [
+    { id: 'santander', re: /santander/ },
+    { id: 'inter', re: /\bbanco inter\b|\bbco inter\b|\binter\b/ },
+    { id: 'mercadopago', re: /mercado ?pago|\bmp\b/ },
+    { id: 'nubank', re: /nubank|\bnu pagamentos\b|\bnu\b/ },
+    { id: 'itau', re: /\bitau\b/ },
+    { id: 'bradesco', re: /bradesco/ },
+    { id: 'caixa', re: /caixa econ|\bcaixa\b|\bcef\b/ },
+    { id: 'bb', re: /banco do brasil|bco do brasil|\bbb\b/ },
+    { id: 'c6', re: /\bc6\b/ },
+    { id: 'picpay', re: /picpay/ },
+    { id: 'pagbank', re: /pagbank|pag ?seguro/ },
+    { id: 'btg', re: /\bbtg\b/ },
+    { id: 'xp', re: /\bxp\b/ },
+    { id: 'sicoob', re: /sicoob/ },
+    { id: 'sicredi', re: /sicredi/ },
+    { id: 'neon', re: /\bneon\b/ },
+    { id: 'original', re: /banco original|bco original/ },
+    { id: 'banrisul', re: /banrisul/ },
+    { id: 'safra', re: /\bsafra\b/ },
+    { id: 'pan', re: /banco pan\b|bco pan\b/ },
+    { id: 'will', re: /will ?bank/ },
+  ];
+  const bancoDe = (texto) => {
+    const d = util.norm(texto || '');
+    const b = BANCOS.find((x) => x.re.test(d));
+    return b ? b.id : null;
+  };
+  const PARTICULAS = new Set(['de', 'da', 'do', 'das', 'dos', 'e']);
+  const tokens = (s) => util.norm(s || '').split(/[^a-z0-9]+/).filter((w) => w && !PARTICULAS.has(w));
+
+  /** O nome completo aparece na descrição? Primeiro nome inteiro + 2 sobrenomes (aceita abreviado/cortado). */
+  function nomeBate(nomeCompleto, descricao) {
+    const n = tokens(nomeCompleto).filter((w) => w.length > 1);
+    if (!n.length) return false;
+    const d = tokens(descricao);
+    if (!d.includes(n[0])) return false;
+    if (n.length === 1) return true;
+    const tem = (w) => d.some((x) => x === w || (x.length >= 3 && w.startsWith(x)) || (x.length === 1 && w[0] === x));
+    return n.slice(1).filter(tem).length >= Math.min(2, n.length - 1);
+  }
+
+  /** Nomes dos titulares de uma conta (conta do casal: os dois). */
+  function titularesDaConta(conta) {
+    const t = store.titulares();
+    const donos = conta.dono === 'casal' ? ['perfil1', 'perfil2'] : [conta.dono];
+    return donos.map((k) => t[k]).filter(Boolean);
+  }
+
+  /** Contas para onde uma transferência pode ir (ou de onde pode vir). */
+  const contasDeTransferencia = (conta) => store.contasLancaveis(ctx.perfil)
+    .filter((x) => (!conta || x.id !== conta.id) && !['cartao', 'investimento', 'beneficio'].includes(x.tipo));
+
+  /** Lançamento já importado na outra conta com o valor ao contrário e data próxima (o outro lado). */
+  function parNoOutroLado(outra, linha, usados) {
+    let melhor = null;
+    store.transacoes().forEach((t) => {
+      if (t.tipo === 'transferencia' || t.contaId !== outra.id || usados.has(t.id)) return;
+      if (store.efeitoNaConta(t, outra.id) !== -linha.valor) return;
+      const dias = Math.abs(util.diffDias(t.data, linha.data));
+      if (dias > 3 || (melhor && melhor.dias <= dias)) return;
+      melhor = { t, dias };
+    });
+    return melhor && melhor.t;
+  }
+
+  /**
+   * A linha é transferência entre contas suas? Olha valor (o outro lado já importado),
+   * nome (titular da outra conta) e banco (da outra conta). Dois de três = transferência;
+   * só o nome = sugere, mas não marca (pode ser alguém com o mesmo nome).
+   */
+  function entreContasPara(conta, linha, usados) {
+    if (!linha.valor) return null;
+    let melhor = null;
+    const bancoAqui = bancoDe(conta.nome);
+    contasDeTransferencia(conta).forEach((outra) => {
+      const nome = titularesDaConta(outra).some((n) => nomeBate(n, linha.descricao));
+      const banco = bancoDe(outra.nome);
+      const bancoOk = Boolean(banco && banco !== bancoAqui && BANCOS.find((b) => b.id === banco).re.test(util.norm(linha.descricao)));
+      const par = parNoOutroLado(outra, linha, usados);
+      const pontos = (nome ? 1 : 0) + (bancoOk ? 1 : 0) + (par ? 1 : 0);
+      if (pontos < 2 && !nome) return;
+      if (melhor && (melhor.pontos > pontos || (melhor.pontos === pontos && (melhor.par || !par)))) return;
+      melhor = { conta: outra, nome, banco: bancoOk, valor: Boolean(par), par: par ? par.id : null, pontos };
+    });
+    if (!melhor) return null;
+    melhor.forte = melhor.pontos >= 2;
+    return melhor;
+  }
+
+  /** Texto curto com o que bateu: "nome · banco · valor". */
+  const sinaisEntreContas = (ec) => [ec.valor && 'valor', ec.nome && 'nome', ec.banco && 'banco'].filter(Boolean).join(' · ');
 
   /** Cartões que podem receber o pagamento da fatura, o mais provável primeiro (mesmo banco no nome). */
   // Aplicação / resgate no extrato → aporte ou resgate de um investimento (aba Investimentos)
@@ -659,10 +768,13 @@
     c.dicas = {};
     c.transferencias = {};
     c.investir = {}; // linha → 'aporte' | 'resgate' (transferência com um investimento)
+    c.entre = {}; // linha → transferência entre contas suas ({ conta, nome, banco, valor, par, forte })
+    const paresUsados = new Set();
     c.escopos = {}; // conta pessoal: cada linha pode virar "Casal" (padrão: dono da conta)
     c.trocarRecarga = true; // vale: créditos reais substituem a recarga estimada
     const conta = contaConc;
     const cartoes = cartoesParaPagamento(conta);
+    let ec;
     c.resultado.novos.forEach((n) => {
       const tipo = n.linha.valor < 0 ? 'despesa' : 'receita';
       c.categorias[n.i] = conta && conta.tipo === 'beneficio' && tipo === 'receita'
@@ -681,6 +793,15 @@
           c.investir[n.i] = mov;
         } else {
           c.dicas[n.i] = `Parece ${mov === 'aporte' ? 'aplicação' : 'resgate'} — cadastre o investimento na aba Investimentos para virar ${mov}.`;
+        }
+        c.selecionados.add(n.i);
+      } else if (conta && !['cartao', 'investimento'].includes(conta.tipo) && (ec = entreContasPara(conta, n.linha, paresUsados))) {
+        c.entre[n.i] = ec;
+        if (ec.forte) {
+          c.transferencias[n.i] = ec.conta.id;
+          if (ec.par) paresUsados.add(ec.par);
+        } else {
+          c.dicas[n.i] = 'O nome bate com o seu, mas banco e valor não — se for entre suas contas, escolha a conta.';
         }
         c.selecionados.add(n.i);
       } else if (pagamento) {
@@ -928,6 +1049,7 @@
     let nNovos = 0;
     let nMovidos = 0;
     let nParcelas = 0;
+    let nJuntados = 0;
     const trocar = c.trocarRecarga ? recargasParaTrocar(c) : [];
     store.emLote(() => {
       trocar.forEach((t) => store.removerTransacao(t.id));
@@ -940,8 +1062,10 @@
           : null;
         // Fatura lida de novo trazendo a parcela ("03/10") que o lançamento não tinha: acrescenta na descrição
         const novaDesc = parcelaQueFalta(e);
-        if (e.jaConciliado && !mudaMes && !novaDesc) return;
-        store.salvarTransacao(Object.assign({}, t, { status: 'conciliado', importRef: t.importRef || e.linha.ref || null }, mudaMes || {}, novaDesc ? { descricao: novaDesc } : {}));
+        const refs = refsAoConciliar(t, c.contaId, e.linha.ref);
+        const refNovo = Object.keys(refs).some((k) => (refs[k] || null) !== (t[k] || null));
+        if (e.jaConciliado && !mudaMes && !novaDesc && !refNovo) return;
+        store.salvarTransacao(Object.assign({}, t, { status: 'conciliado' }, refs, mudaMes || {}, novaDesc ? { descricao: novaDesc } : {}));
         if (!e.jaConciliado) nConciliados += 1;
         else if (mudaMes) nMovidos += 1;
         if (novaDesc) nParcelas += 1;
@@ -951,12 +1075,25 @@
         const l = n.linha;
         const destino = c.transferencias && c.transferencias[n.i];
         if (destino) {
-          const resgate = c.investir && c.investir[n.i] === 'resgate';
-          store.salvarTransacao({
-            tipo: 'transferencia', valor: Math.abs(l.valor), data: l.data, descricao: l.descricao,
-            contaId: resgate ? destino : c.contaId, contaDestinoId: resgate ? c.contaId : destino, escopo, autor: ctx.perfil,
-            status: 'conciliado', origem: 'importacao', importRef: l.ref || null,
-          });
+          // Entrada (resgate, Pix recebido de outra conta sua): o dinheiro veio do destino escolhido
+          const entrada = l.valor > 0;
+          const ec = c.entre && c.entre[n.i];
+          const par = ec && ec.par && ec.conta.id === destino ? store.transacao(ec.par) : null;
+          const sentido = { contaId: entrada ? destino : c.contaId, contaDestinoId: entrada ? c.contaId : destino };
+          if (par) {
+            // O outro lado já foi importado como saída/entrada comum: vira esta transferência (não infla os totais)
+            store.salvarTransacao(Object.assign({}, par, sentido, {
+              tipo: 'transferencia', categoria: null, entidadeId: null, escopo, status: 'conciliado',
+            }, par.importRef
+              ? { importConta: destino, importRef: par.importRef, importRef2: l.ref || null }
+              : { importConta: c.contaId, importRef: l.ref || null, importRef2: null }));
+            nJuntados += 1;
+            return;
+          }
+          store.salvarTransacao(Object.assign({
+            tipo: 'transferencia', valor: Math.abs(l.valor), data: l.data, descricao: l.descricao, escopo, autor: ctx.perfil,
+            status: 'conciliado', origem: 'importacao', importRef: l.ref || null, importConta: c.contaId,
+          }, sentido));
           nNovos += 1;
           return;
         }
@@ -988,7 +1125,7 @@
     render(false);
     ctx.viewport.scrollTop = 0;
     if (store.atualizarParciaisMetas) store.atualizarParciaisMetas(); // aportes novos entram nas metas
-    ctx.toast(`Conciliação aplicada: ${plural(nConciliados, 'conciliado', 'conciliados')}, ${plural(nNovos, 'novo importado', 'novos importados')}${nMovidos ? `, ${plural(nMovidos, 'movido', 'movidos')} para o mês da fatura` : ''}${nParcelas ? `, ${plural(nParcelas, 'parcela identificada', 'parcelas identificadas')}` : ''}${trocar.length ? `, ${plural(trocar.length, 'recarga estimada trocada', 'recargas estimadas trocadas')} pelo valor real` : ''}.`);
+    ctx.toast(`Conciliação aplicada: ${plural(nConciliados, 'conciliado', 'conciliados')}, ${plural(nNovos, 'novo importado', 'novos importados')}${nMovidos ? `, ${plural(nMovidos, 'movido', 'movidos')} para o mês da fatura` : ''}${nParcelas ? `, ${plural(nParcelas, 'parcela identificada', 'parcelas identificadas')}` : ''}${nJuntados ? `, ${plural(nJuntados, 'transferência juntada', 'transferências juntadas')} com a outra conta` : ''}${trocar.length ? `, ${plural(trocar.length, 'recarga estimada trocada', 'recargas estimadas trocadas')} pelo valor real` : ''}.`);
   }
 
   /* ------------------------------------------------------------------------
@@ -1729,7 +1866,7 @@
         <div class="flex flex-wrap items-center justify-between gap-2 px-1">
           <div>
             <h3 class="text-sm font-semibold text-white">Novos no extrato</h3>
-            <p class="text-[11px] text-white/50">Não existem no Home Center. Marque os que devem entrar (já como conciliados).${contaPessoal ? ' Conta pessoal: troque para <b class="text-white/75">Casal</b> o que é dos dois.' : ''}</p>
+            <p class="text-[11px] text-white/50">Não existem no Home Center. Marque os que devem entrar (já como conciliados).${!Object.values(store.titulares()).some(Boolean) ? ' Para reconhecer Pix entre as suas contas, cadastre o nome completo dos titulares em <b class="text-white/75">Contas e cadastros</b>.' : ''}${contaPessoal ? ' Conta pessoal: troque para <b class="text-white/75">Casal</b> o que é dos dois.' : ''}</p>
           </div>
           <div class="flex gap-1.5">
             <button type="button" class="hc-btn hc-btn-sm" data-acao="conc-todos">Marcar todos</button>
@@ -1755,6 +1892,13 @@
                         ${investimentosPara(store.conta(c.contaId), n.linha.descricao).map((x) => opcao(x.id, x.nome, c.transferencias[n.i])).join('')}
                         ${opcao('', 'Não é investimento', c.transferencias[n.i])}
                       </select></label>`
+                  : c.entre && c.entre[n.i]
+                  ? `<div class="w-full sm:w-52 flex flex-col gap-1.5"><label><span class="block text-[10px] ${c.transferencias[n.i] ? 'text-emerald-300/80' : 'text-white/50'} mb-0.5">${n.linha.valor < 0 ? 'Transferência → vai para' : 'Transferência ← veio de'}${c.entre[n.i].pontos ? ` <span class="text-white/45">(${esc(sinaisEntreContas(c.entre[n.i]))})</span>` : ''}</span>
+                      <select class="hc-field !py-1.5 !text-xs w-full" data-conc-transf="${n.i}" aria-label="Conta da transferência ${esc(n.linha.descricao)}">
+                        ${opcao(c.entre[n.i].conta.id, c.entre[n.i].conta.nome, c.transferencias[n.i] || '')}
+                        ${contasDeTransferencia(store.conta(c.contaId)).filter((x) => x.id !== c.entre[n.i].conta.id).map((x) => opcao(x.id, x.nome, c.transferencias[n.i] || '')).join('')}
+                        ${opcao('', 'Não é transferência', c.transferencias[n.i] || '')}
+                      </select></label>${c.transferencias[n.i] ? (c.entre[n.i].par && c.entre[n.i].conta.id === c.transferencias[n.i] ? '<span class="block text-[10px] text-white/45">Junta com o lançamento já importado na outra conta.</span>' : '') : `<select class="hc-field !py-1.5 !text-xs w-full" data-conc-cat="${n.i}" aria-label="Categoria de ${esc(n.linha.descricao)}">${opcoesCategoria(tipo, c.categorias[n.i], true)}</select>`}</div>`
                   : c.transferencias && c.transferencias[n.i]
                   ? `<label class="w-full sm:w-52"><span class="block text-[10px] text-white/50 mb-0.5">Pagamento da fatura → transferência para</span>
                       <select class="hc-field !py-1.5 !text-xs w-full" data-conc-transf="${n.i}" aria-label="Cartão pago por ${esc(n.linha.descricao)}">
@@ -1996,6 +2140,21 @@
               <input name="meta" class="hc-field" inputmode="numeric" data-dinheiro autocomplete="off" placeholder="Ex.: 4.500,00" value="${meta ? util.centavosParaTexto(meta) : ''}">
             </label>
             <button type="submit" class="hc-btn hc-btn-accent !py-2.5">Salvar</button>
+          </form>
+        </section>
+
+        <section class="hc-panel p-5 sm:p-6">
+          <h2 class="text-sm font-semibold text-white">Nome completo dos titulares</h2>
+          <p class="text-[11px] text-white/50 mt-0.5">Como aparece no Pix e na TED. Na importação, um Pix entre as suas contas vira transferência quando dois destes batem: <b class="text-white/75">valor</b> (o outro lado já importado), <b class="text-white/75">nome</b> e <b class="text-white/75">banco</b> da outra conta (pelo nome dela). Só o nome não basta: pode ser alguém com o mesmo nome.</p>
+          <form id="fin-titulares-form" class="grid grid-cols-1 sm:grid-cols-2 gap-3 mt-4">
+            ${['perfil1', 'perfil2'].map((k) => {
+              const bloqueado = store.slotSessao && store.slotSessao !== k;
+              return `<label class="min-w-0">
+                <span class="hc-label">${esc(ctx.nomePerfil(k))}</span>
+                <input name="${k}" class="hc-field" autocomplete="off" maxlength="80" placeholder="Nome e sobrenomes" value="${esc(store.titulares()[k] || '')}"${bloqueado ? ' disabled title="Só a própria pessoa edita"' : ''}>
+              </label>`;
+            }).join('')}
+            <div class="sm:col-span-2 flex justify-end"><button type="submit" class="hc-btn hc-btn-accent !py-2.5">Salvar nomes</button></div>
           </form>
         </section>
 
@@ -2996,7 +3155,12 @@
         render(false);
         return;
       }
+      const eraTransf = Boolean(estado.conc.transferencias[i]);
       estado.conc.transferencias[i] = el.value;
+      if (estado.conc.entre && estado.conc.entre[i]) {
+        if (!eraTransf) delete estado.conc.dicas[i];
+        render(false);
+      }
       return;
     }
     if (el.dataset.concVenc !== undefined && estado.conc) {
@@ -3073,6 +3237,15 @@
       store.definirMeta(ctx.perfil, Math.abs(valor));
       render(false);
       ctx.toast(valor ? 'Meta mensal salva.' : 'Meta mensal removida.');
+    }
+    if (form.id === 'fin-titulares-form') {
+      e.preventDefault();
+      ['perfil1', 'perfil2'].forEach((k) => {
+        const campo = form.elements.namedItem(k);
+        if (campo && !campo.disabled) store.salvarTitular(k, campo.value);
+      });
+      render(false);
+      ctx.toast('Nomes salvos.');
     }
   }
 

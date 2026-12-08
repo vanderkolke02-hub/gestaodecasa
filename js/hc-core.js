@@ -697,6 +697,13 @@
       mudou();
       return limpo;
     },
+    /* ---------- Titulares (nome completo como aparece no Pix/TED) ---------- */
+    titulares: () => Object.assign({ perfil1: '', perfil2: '' }, D().config.titulares || {}),
+    salvarTitular(perfil, nome) {
+      if (!['perfil1', 'perfil2'].includes(perfil)) return;
+      D().config.titulares = Object.assign(store.titulares(), { [perfil]: String(nome || '').trim().slice(0, 80) });
+      mudou();
+    },
     /* ---------- Feriados (da família: nacionais + locais + opcionais) ---------- */
     configFeriados: () => D().config.feriados,
     salvarFeriados(cfg) {
@@ -889,6 +896,9 @@
         status: t.status === 'conciliado' ? 'conciliado' : 'pendente',
         origem: t.origem || 'manual',
         importRef: t.importRef || null,
+        // Transferência importada pelos dois extratos: importRef é da conta importConta, importRef2 da outra
+        importConta: tipo === 'transferencia' ? (t.importConta || null) : null,
+        importRef2: tipo === 'transferencia' ? (t.importRef2 || null) : null,
         obs: String(t.obs || '').trim().slice(0, 500),
         criadoEm: t.criadoEm || agora,
         atualizadoEm: agora,
@@ -1170,7 +1180,7 @@
           if (!reverter.includes(t)) return t;
           const recarga = t.origem === 'recarga'; // recarga antecipada: fica no mês de referência
           return Object.assign({}, t, {
-            status: 'pendente', importRef: null,
+            status: 'pendente', importRef: null, importRef2: null, importConta: null,
             data: recarga ? t.data : (t.dataCompra || t.data), dataCompra: recarga ? t.dataCompra : null, atualizadoEm: agora,
           });
         });
