@@ -39,6 +39,10 @@
     filtro: filtroVazio(),
     conc: null,
     cartao: 'todos',
+    carteiraAberta: false,
+    mesCartao: null,
+    ordemParc: 'falta',
+    parcCurtas: false,
     destaque: null,
     ultimaConta: {},
   };
@@ -1310,7 +1314,7 @@
      CARTÕES: carteira com os cartões e as compras parceladas
      ------------------------------------------------------------------------ */
   // "AMAZON 03/08", "LOJA X PARC 3/10", "PARCELA 02 DE 06"
-  const RE_PARCELA = /(?:\bparc(?:ela)?\.?\s*)?\b(\d{1,2})\s*(?:\/|\bde\b)\s*(\d{1,2})\b\s*$|\bparc(?:ela)?\.?\s*(\d{1,2})\s*(?:\/|\bde\b)\s*(\d{1,2})\b/i;
+  const RE_PARCELA = /(?:\bparc(?:ela)?\.?\s*)?\(?\s*\b(\d{1,2})\s*(?:\/|\bde\b)\s*(\d{1,2})\b\s*\)?\s*$|\bparc(?:ela)?\.?\s*(\d{1,2})\s*(?:\/|\bde\b)\s*(\d{1,2})\b/i;
   function lerParcela(descricao, dataRef) {
     const d = String(descricao || '').trim();
     const m = RE_PARCELA.exec(d);
@@ -1324,7 +1328,10 @@
       const datas = [ano, ano - 1].map((a) => `${a}-${String(total).padStart(2, '0')}-${String(n).padStart(2, '0')}`).filter((x) => util.validaISO(x));
       if (datas.some((x) => { const dif = util.diffDias(dataRef, x); return dif >= 0 && dif <= 7; })) return null;
     }
-    const base = d.replace(m[0], ' ').replace(/[\s\-–·*]+$/, '').replace(/\s+/g, ' ').trim();
+    // Tira a parcela (e repetições dela, como "(03/07) 03/07") e parênteses vazios
+    const base = (d.slice(0, m.index) + ' ' + d.slice(m.index + m[0].length))
+      .replace(/\(?\s*\b\d{1,2}\s*\/\s*\d{1,2}\b\s*\)?/g, (x) => (/^\(?\s*\d{1,2}\s*\/\s*\d{1,2}\s*\)?$/.test(x.trim()) ? ' ' : x))
+      .replace(/\(\s*\)/g, ' ').replace(/[\s\-–·*]+$/, '').replace(/\s+/g, ' ').trim();
     return { n, total, base: base || d };
   }
 
@@ -1384,6 +1391,30 @@
       .reduce((s, t) => s + (t.tipo === 'despesa' ? t.valor : -t.valor), 0);
   }
 
+  /** Lançamentos de fatura (cartões escolhidos, mês de referência). */
+  function lancamentosFatura(cartaoIds, mes) {
+    const ids = new Set(cartaoIds);
+    return store.transacoesVisiveis(ctx.perfil)
+      .filter((t) => ids.has(t.contaId) && t.data.startsWith(mes) && t.tipo !== 'transferencia')
+      .sort((a, b) => (b.dataCompra || b.data).localeCompare(a.dataCompra || a.data));
+  }
+
+  /** "2.731,34" → partes para mostrar os centavos menores */
+  const valorPartes = (c) => {
+    const txt = brl(c);
+    const i = txt.lastIndexOf(',');
+    return i < 0 ? [txt, ''] : [txt.slice(0, i), txt.slice(i)];
+  };
+
+  function ordenarParcelas(lista) {
+    const ord = estado.ordemParc || 'falta';
+    const copia = lista.slice();
+    if (ord === 'fim') copia.sort((a, b) => a.ultimoMes.localeCompare(b.ultimoMes) || b.falta - a.falta);
+    else if (ord === 'valor') copia.sort((a, b) => b.valor - a.valor);
+    else copia.sort((a, b) => b.falta - a.falta);
+    return copia;
+  }
+
   function htmlAbaCartoes() {
     const cartoes = store.contasLancaveis(ctx.perfil).filter((c) => c.tipo === 'cartao');
     if (!cartoes.length) {
@@ -1395,69 +1426,104 @@
         </section>`;
     }
     if (estado.cartao !== 'todos' && !cartoes.some((c) => c.id === estado.cartao)) estado.cartao = 'todos';
+    const mesAtual = util.mesAtual();
+    const mes = estado.mesCartao || mesAtual;
     const sel = estado.cartao === 'todos' ? cartoes : cartoes.filter((c) => c.id === estado.cartao);
-    const mes = util.mesAtual();
-    const parcelas = parcelasDosCartoes(sel);
-    const faltaTotal = parcelas.reduce((s, p) => s + p.falta, 0);
-    const porMes = parcelas.reduce((s, p) => s + (p.n < p.total || p.ultimoMes === mes ? p.valor : 0), 0);
-
-    // Próximos 6 meses: quanto das faturas já está comprometido com parcelas
+    const selIds = sel.map((c) => c.id);
+    const parcelasTodas = parcelasDosCartoes(sel);
+    const parcelas = ordenarParcelas(estado.parcCurtas ? parcelasTodas.filter((p) => mesesEntre(mesAtual, p.ultimoMes) <= 3) : parcelasTodas);
+    const faltaTotal = parcelasTodas.reduce((s, p) => s + p.falta, 0);
+    const doMes = parcelasTodas.filter((p) => p.ultimoMes >= mesAtual);
+    const porMes = doMes.reduce((s, p) => s + p.valor, 0);
+    const fatura = Math.max(0, faturaDoMes(selIds, mes));
+    const qtdFatura = lancamentosFatura(selIds, mes).length;
     const proximos = [1, 2, 3, 4, 5, 6].map((k) => {
-      const m = util.addMeses(mes, k);
-      return { m, v: parcelas.reduce((s, p) => s + (p.ultimoMes >= m ? p.valor : 0), 0) };
+      const m = util.addMeses(mesAtual, k);
+      return { m, v: parcelasTodas.reduce((s, p) => s + (p.ultimoMes >= m ? p.valor : 0), 0) };
     });
     const maxProx = Math.max(1, ...proximos.map((x) => x.v));
+    const nomeMesCurto = (m) => util.nomeMes(m).split(' ')[0].toLowerCase();
+    const aberta = Boolean(estado.carteiraAberta);
 
-    const cartaoVisual = (c) => {
-      const [c1, c2] = corCartao(c);
-      const aberto = Math.max(0, -store.saldoConta(c.id));
-      const ativo = estado.cartao === c.id;
-      return `
-        <button type="button" class="hc-cartao${ativo ? ' is-ativo' : ''}" data-acao="cartao" data-valor="${esc(c.id)}" style="--c1:${c1};--c2:${c2}" aria-pressed="${ativo}">
-          <span class="flex items-start justify-between gap-2">
-            <span class="text-[13px] font-bold text-white truncate">${esc(c.nome)}</span>
-            <span class="text-[10px] text-white/70 shrink-0">${esc(nomePerfil(c.dono))}</span>
-          </span>
-          <span class="hc-cartao-chip" aria-hidden="true"></span>
-          <span class="block text-[10.5px] text-white/70">Fatura de ${esc(util.nomeMes(mes).split(' ')[0].toLowerCase())}</span>
-          <span class="block text-lg font-bold text-white hc-money leading-tight">${brl(Math.max(0, faturaDoMes([c.id], mes)))}</span>
-          <span class="block text-[10.5px] text-white/65">Em aberto ${brl(aberto)}</span>
-        </button>`;
-    };
+    // Carteira: os cartões ficam no bolso; tocar abre e mostra todos para escolher
+    const itens = [{ id: 'todos', nome: 'Todos os cartões', dono: `${plural(cartoes.length, 'cartão', 'cartões')}`, c1: '#2a2a3a', c2: '#0e0e16', todos: true }]
+      .concat(cartoes.map((c) => { const [c1, c2] = corCartao(c); return { id: c.id, nome: c.nome, dono: nomePerfil(c.dono), c1, c2 }; }));
+    // o escolhido fica na frente (último a ser desenhado)
+    const ordem = itens.filter((x) => x.id !== estado.cartao).concat(itens.filter((x) => x.id === estado.cartao));
+    const cartaoHtml = (x, i) => `
+      <button type="button" class="hc-wcard${x.todos ? ' is-todos' : ''}${x.id === estado.cartao ? ' is-sel' : ''}" style="--i:${i};--k:${ordem.length - 1 - i};--r:${ordem.length - 1 - i === 0 ? 0 : ((ordem.length - 1 - i) % 2 ? -2.5 : 2)}deg;--c1:${x.c1};--c2:${x.c2}" data-acao="cartao" data-valor="${esc(x.id)}" aria-pressed="${x.id === estado.cartao}" tabindex="${aberta ? 0 : -1}">
+        <span class="hc-wcard-topo">
+          <span class="hc-wcard-nome truncate">${esc(x.nome)}</span>
+          <span class="hc-money text-[14px] font-bold text-white shrink-0">${brl(Math.max(0, faturaDoMes(x.todos ? cartoes.map((c) => c.id) : [x.id], mes)))}</span>
+        </span>
+        <span class="hc-wcard-pe">
+          <span class="text-[11px] text-white/75">${esc(x.dono)}</span>
+          <span class="hc-wcard-marca" aria-hidden="true"><i></i><i></i></span>
+        </span>
+      </button>`;
+    const [vInt, vCent] = valorPartes(fatura);
+    const carteira = `
+      <section class="hc-panel p-4 sm:p-5">
+        <div class="flex items-center justify-between gap-2 px-1">
+          <h2 class="text-sm font-semibold text-white">Carteira</h2>
+          <button type="button" class="hc-btn hc-btn-sm" data-acao="nova-conta">${ui.icone('mais', 'w-3.5 h-3.5')} Novo cartão</button>
+        </div>
+        <div class="hc-wallet${aberta ? ' is-aberta' : ''}" style="--n:${ordem.length}" data-carteira>
+          <div class="hc-wallet-cartoes">${ordem.map(cartaoHtml).join('')}</div>
+          <div class="hc-wallet-bolso">
+            <button type="button" class="hc-wallet-abrir" data-acao="carteira" aria-expanded="${aberta}">
+              <span class="text-[11px] uppercase tracking-[0.14em] text-white/55">${esc(estado.cartao === 'todos' ? 'Todos os cartões' : sel[0].nome)}</span>
+              <span class="block text-[12px] text-white/60 mt-1">Fatura de ${esc(nomeMesCurto(mes))}</span>
+              <span class="block text-[30px] leading-tight font-bold text-white hc-money">${esc(vInt)}<span class="text-white/45 text-[20px]">${esc(vCent)}</span></span>
+              <span class="block text-[11px] text-white/45 mt-1" data-carteira-dica>${aberta ? 'Escolha um cartão · toque aqui para fechar' : 'Toque na carteira para escolher o cartão'}</span>
+            </button>
+            <div class="hc-wallet-mes">
+              <button type="button" class="hc-icon-btn" data-acao="mes-cartao" data-valor="-1" aria-label="Fatura do mês anterior">${ui.icone('esq', 'w-4 h-4')}</button>
+              <button type="button" class="hc-icon-btn" data-acao="mes-cartao" data-valor="1" aria-label="Fatura do mês seguinte">${ui.icone('dir', 'w-4 h-4')}</button>
+            </div>
+          </div>
+        </div>
+      </section>`;
 
+    const tile = (acao, titulo, valor, nota, cor) => `
+      <button type="button" class="hc-panel hc-tile p-4 text-left" data-acao="${acao}">
+        <span class="flex items-center justify-between gap-1 text-xs text-white/55">${titulo}<span class="text-white/35">${ui.icone('dir', 'w-3.5 h-3.5')}</span></span>
+        <span class="block text-xl font-bold mt-1 hc-money ${cor || 'text-white'}">${valor}</span>
+        <span class="block text-[11px] text-white/45 mt-0.5">${nota}</span>
+      </button>`;
+
+    const resumo = `
+      <div class="grid grid-cols-2 gap-3">
+        ${tile('ver-fatura', `Fatura de ${esc(nomeMesCurto(mes))}`, brl(fatura), `${plural(qtdFatura, 'lançamento', 'lançamentos')} · ver`)}
+        ${tile('ver-parc-mes', 'Parcelas no mês', brl(porMes), `${plural(doMes.length, 'compra parcelada', 'compras parceladas')}`)}
+        ${tile('ver-falta', 'Falta pagar', brl(faltaTotal), 'em parcelas futuras · ver por mês', 'text-amber-200')}
+        <div class="hc-panel p-4">
+          <div class="text-xs text-white/55 mb-1">Próximos meses <span class="text-white/35">(toque no mês)</span></div>
+          <div class="flex items-end gap-1.5 h-16">
+            ${proximos.map((x) => `
+              <button type="button" class="hc-barra-mes" data-acao="ver-mes-parc" data-valor="${x.m}" title="${esc(util.nomeMes(x.m))}: ${brl(x.v)}" aria-label="${esc(util.nomeMes(x.m))}: ${brl(x.v)}">
+                <span style="height:${Math.max(6, Math.round((x.v / maxProx) * 100))}%"></span>
+              </button>`).join('')}
+          </div>
+          <div class="flex gap-1.5 mt-1">${proximos.map((x) => `<span class="flex-1 text-center text-[9.5px] text-white/45">${esc(util.nomeMes(x.m).slice(0, 3))}</span>`).join('')}</div>
+        </div>
+      </div>`;
+
+    const ordemBtn = (id, nome) => `<button type="button" class="hc-chip-sel !py-1.5 !text-[12px]${(estado.ordemParc || 'falta') === id ? ' is-ativo' : ''}" data-acao="ordem-parc" data-valor="${id}">${nome}</button>`;
     const avatar = (p) => {
       const [c1] = corCartao(p.conta || { nome: '', id: 'x' });
       const letra = (p.nome.replace(/[^a-z0-9À-ú]/gi, '').charAt(0) || '?').toUpperCase();
       return `<span class="hc-parc-avatar" style="--c1:${c1}">${esc(letra)}<span class="hc-parc-dot" style="background:${c1}"></span></span>`;
     };
-
-    return `
-      <section class="hc-panel p-4 sm:p-5">
-        <div class="flex flex-wrap items-center justify-between gap-2 px-1">
-          <h2 class="text-sm font-semibold text-white">Carteira</h2>
-          <button type="button" class="hc-btn hc-btn-sm" data-acao="nova-conta">${ui.icone('mais', 'w-3.5 h-3.5')} Novo cartão</button>
-        </div>
-        <div class="flex gap-2 overflow-x-auto mt-3 pb-1" role="tablist" aria-label="Escolher cartão">
-          <button type="button" class="hc-chip-sel${estado.cartao === 'todos' ? ' is-ativo' : ''}" data-acao="cartao" data-valor="todos">${ui.icone('cartao', 'w-4 h-4')} Todos os cartões</button>
-          ${cartoes.map((c) => `<button type="button" class="hc-chip-sel${estado.cartao === c.id ? ' is-ativo' : ''}" data-acao="cartao" data-valor="${esc(c.id)}"><span class="w-3 h-3 rounded-full" style="background:${corCartao(c)[0]}"></span>${esc(c.nome)}</button>`).join('')}
-        </div>
-        <div class="hc-carteira mt-3">${cartoes.map(cartaoVisual).join('')}</div>
-      </section>
-
-      <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
-        <div class="hc-panel p-4"><div class="text-xs text-white/55">Fatura de ${esc(util.nomeMes(mes).split(' ')[0].toLowerCase())}</div><div class="text-xl font-bold text-white mt-1 hc-money">${brl(Math.max(0, faturaDoMes(sel.map((c) => c.id), mes)))}</div></div>
-        <div class="hc-panel p-4"><div class="text-xs text-white/55">Parcelas por mês</div><div class="text-xl font-bold text-white mt-1 hc-money">${brl(porMes)}</div><div class="text-[11px] text-white/45 mt-0.5">${plural(parcelas.length, 'compra parcelada', 'compras parceladas')}</div></div>
-        <div class="hc-panel p-4"><div class="text-xs text-white/55">Falta pagar</div><div class="text-xl font-bold text-amber-200 mt-1 hc-money">${brl(faltaTotal)}</div></div>
-        <div class="hc-panel p-4"><div class="text-xs text-white/55 mb-2">Próximos meses</div>
-          <div class="flex items-end gap-1 h-10" aria-label="Parcelas já comprometidas nos próximos meses">
-            ${proximos.map((x) => `<span class="flex-1 rounded-t bg-[rgba(var(--hc-accent-rgb),0.55)]" style="height:${Math.max(4, Math.round((x.v / maxProx) * 100))}%" title="${esc(util.nomeMes(x.m))}: ${brl(x.v)}"></span>`).join('')}
-          </div>
-          <div class="flex justify-between text-[9.5px] text-white/40 mt-1"><span>${esc(util.nomeMes(proximos[0].m).slice(0, 3))}</span><span>${esc(util.nomeMes(proximos[5].m).slice(0, 3))}</span></div>
-        </div>
-      </div>
-
+    const lista = `
       <section class="space-y-3">
-        <h2 class="text-sm font-semibold text-white px-1">Parcelas${estado.cartao === 'todos' ? '' : ` · ${esc(sel[0].nome)}`}</h2>
+        <div class="flex flex-wrap items-center justify-between gap-2 px-1">
+          <h2 class="text-sm font-semibold text-white">Parcelas${estado.cartao === 'todos' ? '' : ` · ${esc(sel[0].nome)}`} <span class="text-white/45 font-normal">(${parcelas.length})</span></h2>
+          <div class="flex flex-wrap gap-1.5">
+            ${ordemBtn('falta', 'Falta mais')}${ordemBtn('fim', 'Termina antes')}${ordemBtn('valor', 'Maior parcela')}
+            <button type="button" class="hc-chip-sel !py-1.5 !text-[12px]${estado.parcCurtas ? ' is-ativo' : ''}" data-acao="parc-curtas">Acabam em até 3 meses</button>
+          </div>
+        </div>
         ${parcelas.length ? parcelas.map((p) => `
           <button type="button" class="hc-panel hc-parc w-full text-left p-4" data-acao="editar" data-id="${esc(p.t.id)}">
             <span class="flex items-center gap-3">
@@ -1475,8 +1541,103 @@
             </span>
             <span class="block text-[12px] text-white/45 mt-2">${p.n >= p.total ? 'Última parcela neste mês' : `Última parcela em ${esc(util.nomeMes(p.ultimoMes))}`}</span>
           </button>`).join('') : `
-          <div class="hc-panel p-5 text-xs text-white/55 leading-relaxed">Nenhuma compra parcelada encontrada${estado.cartao === 'todos' ? ' nos cartões' : ' neste cartão'}. Elas aparecem quando a fatura importada traz a parcela na descrição (ex.: "LOJA 03/10" ou "PARC 3/10").</div>`}
+          <div class="hc-panel p-5 text-xs text-white/55 leading-relaxed">${estado.parcCurtas ? 'Nenhuma parcela acaba nos próximos 3 meses.' : `Nenhuma compra parcelada encontrada${estado.cartao === 'todos' ? ' nos cartões' : ' neste cartão'}. Elas aparecem quando a fatura importada traz a parcela na descrição (ex.: "LOJA 03/10").`}</div>`}
       </section>`;
+
+    return carteira + resumo + lista;
+  }
+
+  /* Detalhes ao tocar nos resumos dos cartões */
+  function cartoesSelecionados() {
+    const cartoes = store.contasLancaveis(ctx.perfil).filter((c) => c.tipo === 'cartao');
+    return estado.cartao === 'todos' ? cartoes : cartoes.filter((c) => c.id === estado.cartao);
+  }
+
+  function linhaDetalhe(t, dir, sub, nome) {
+    return `
+      <button type="button" class="hc-row w-full text-left px-2 py-2" data-abrir="${esc(t.id)}">
+        <span class="min-w-0 flex-1">
+          <span class="block text-[13px] text-white truncate">${esc(nome || t.descricao)}</span>
+          <span class="block text-[11px] text-white/45 truncate">${sub}</span>
+        </span>
+        <span class="text-[13px] hc-money shrink-0 ${t.tipo === 'receita' ? 'text-emerald-300' : 'text-white'}">${dir}</span>
+      </button>`;
+  }
+
+  function modalDetalhe(titulo, subtitulo, corpo, extra) {
+    ui.modal({
+      titulo, subtitulo, largura: 'max-w-lg', corpo: `<div class="space-y-3">${corpo}</div>`,
+      aoMontar: (painel, fechar) => {
+        if (extra) extra(painel, fechar);
+        painel.querySelectorAll('[data-abrir]').forEach((b) => b.addEventListener('click', () => {
+          const t = store.transacao(b.dataset.abrir);
+          fechar();
+          if (t) abrirFormTransacao(t);
+        }));
+      },
+    });
+  }
+
+  function abrirDetalheFatura() {
+    const sel = cartoesSelecionados();
+    const mes = estado.mesCartao || util.mesAtual();
+    const lista = lancamentosFatura(sel.map((c) => c.id), mes);
+    const porCat = new Map();
+    lista.filter((t) => t.tipo === 'despesa').forEach((t) => porCat.set(t.categoria, (porCat.get(t.categoria) || 0) + t.valor));
+    const cats = [...porCat.entries()].sort((a, b) => b[1] - a[1]);
+    const maior = Math.max(1, ...cats.map((x) => x[1]));
+    const total = Math.max(0, faturaDoMes(sel.map((c) => c.id), mes));
+    modalDetalhe(`Fatura de ${util.nomeMes(mes)}`, `${sel.length === 1 ? sel[0].nome : 'Todos os cartões'} · ${brl(total)}`, lista.length ? `
+      <div class="space-y-1.5">
+        ${cats.slice(0, 6).map(([cat, v]) => `
+          <div class="text-[12px]">
+            <div class="flex justify-between gap-2"><span class="text-white/75 truncate">${esc(store.nomeCategoria(cat))}</span><span class="hc-money text-white/80">${brl(v)}</span></div>
+            <div class="hc-parc-barra mt-1"><span style="width:${Math.round((v / maior) * 100)}%"></span></div>
+          </div>`).join('')}
+      </div>
+      <div class="max-h-80 overflow-y-auto divide-y divide-white/[0.05] rounded-xl border border-white/[0.08]">
+        ${lista.map((t) => linhaDetalhe(t, `${t.tipo === 'receita' ? '+' : ''}${brl(t.valor)}`, `${util.fmtData(t.dataCompra || t.data)} · ${esc(store.nomeCategoria(t.categoria))}${sel.length > 1 && store.conta(t.contaId) ? ` · ${esc(store.conta(t.contaId).nome)}` : ''}`)).join('')}
+      </div>` : '<p class="text-xs text-white/55">Nenhum lançamento nesta fatura. Importe a fatura tocando no cartão em Contas e cadastros.</p>');
+  }
+
+  function abrirDetalheParcelas(mesAlvo) {
+    const sel = cartoesSelecionados();
+    const mesAtual = util.mesAtual();
+    const alvo = mesAlvo || mesAtual;
+    const lista = parcelasDosCartoes(sel).filter((p) => p.ultimoMes >= alvo).sort((a, b) => b.valor - a.valor);
+    const total = lista.reduce((s, p) => s + p.valor, 0);
+    const k = mesesEntre(mesAtual, alvo);
+    modalDetalhe(`Parcelas de ${util.nomeMes(alvo)}`, `${plural(lista.length, 'parcela', 'parcelas')} · ${brl(total)}`, lista.length ? `
+      <div class="max-h-96 overflow-y-auto divide-y divide-white/[0.05] rounded-xl border border-white/[0.08]">
+        ${lista.map((p) => linhaDetalhe(p.t, brl(p.valor), `parcela ${Math.min(p.total, p.n + k)} de ${p.total}${p.ultimoMes === alvo ? ' · última' : ''}${sel.length > 1 && p.conta ? ` · ${esc(p.conta.nome)}` : ''}`, p.nome)).join('')}
+      </div>` : '<p class="text-xs text-white/55">Nenhuma parcela neste mês.</p>');
+  }
+
+  function abrirDetalheFalta() {
+    const sel = cartoesSelecionados();
+    const mesAtual = util.mesAtual();
+    const parc = parcelasDosCartoes(sel);
+    const ultimo = parc.reduce((m, p) => (p.ultimoMes > m ? p.ultimoMes : m), mesAtual);
+    const meses = [];
+    for (let m = util.addMeses(mesAtual, 1); m <= ultimo; m = util.addMeses(m, 1)) {
+      meses.push({ m, v: parc.reduce((s, p) => s + (p.ultimoMes >= m ? p.valor : 0), 0), acabam: parc.filter((p) => p.ultimoMes === m).length });
+    }
+    const maior = Math.max(1, ...meses.map((x) => x.v));
+    const total = parc.reduce((s, p) => s + p.falta, 0);
+    modalDetalhe('Falta pagar', `${brl(total)} em parcelas · ${sel.length === 1 ? sel[0].nome : 'todos os cartões'}`, meses.length ? `
+      <p class="text-[11px] text-white/50">Quanto das próximas faturas já está comprometido com parcelas. Toque num mês para ver quais são.</p>
+      <div class="space-y-2">
+        ${meses.map((x) => `
+          <button type="button" class="w-full text-left" data-mes-falta="${x.m}">
+            <div class="flex justify-between gap-2 text-[12.5px]"><span class="text-white/80">${esc(util.nomeMes(x.m))}${x.acabam ? ` <span class="text-emerald-300/80 text-[11px]">· ${plural(x.acabam, 'acaba', 'acabam')}</span>` : ''}</span><span class="hc-money text-white">${brl(x.v)}</span></div>
+            <div class="hc-parc-barra mt-1"><span style="width:${Math.round((x.v / maior) * 100)}%"></span></div>
+          </button>`).join('')}
+      </div>` : '<p class="text-xs text-white/55">Nenhuma parcela para os próximos meses.</p>', (painel, fechar) => {
+      painel.querySelectorAll('[data-mes-falta]').forEach((b) => b.addEventListener('click', () => {
+        fechar();
+        setTimeout(() => abrirDetalheParcelas(b.dataset.mesFalta), 220);
+      }));
+    });
   }
 
   function htmlResultadoConciliacao() {
@@ -2617,7 +2778,45 @@
       }
       case 'cartao':
         estado.cartao = valor || 'todos';
+        estado.carteiraAberta = false;
         render(false);
+        break;
+      case 'carteira': {
+        // abre/fecha sem redesenhar, para a animação aparecer
+        estado.carteiraAberta = !estado.carteiraAberta;
+        const w = raiz.querySelector('[data-carteira]');
+        if (w) {
+          w.classList.toggle('is-aberta', estado.carteiraAberta);
+          alvo.setAttribute('aria-expanded', String(estado.carteiraAberta));
+          w.querySelectorAll('.hc-wcard').forEach((b) => { b.tabIndex = estado.carteiraAberta ? 0 : -1; });
+          const dica = w.querySelector('[data-carteira-dica]');
+          if (dica) dica.textContent = estado.carteiraAberta ? 'Escolha um cartão · toque aqui para fechar' : 'Toque na carteira para escolher o cartão';
+        }
+        break;
+      }
+      case 'mes-cartao':
+        estado.mesCartao = util.addMeses(estado.mesCartao || util.mesAtual(), Number(valor) || 0);
+        render(false);
+        break;
+      case 'ordem-parc':
+        estado.ordemParc = valor;
+        render(false);
+        break;
+      case 'parc-curtas':
+        estado.parcCurtas = !estado.parcCurtas;
+        render(false);
+        break;
+      case 'ver-fatura':
+        abrirDetalheFatura();
+        break;
+      case 'ver-parc-mes':
+        abrirDetalheParcelas(null);
+        break;
+      case 'ver-mes-parc':
+        abrirDetalheParcelas(valor);
+        break;
+      case 'ver-falta':
+        abrirDetalheFalta();
         break;
       case 'nova-entidade':
         abrirFormEntidade(null);
