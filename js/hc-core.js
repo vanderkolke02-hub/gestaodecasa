@@ -1444,7 +1444,9 @@
     const painel = fundo.querySelector('.hc-modal');
     if (aoMontar) aoMontar(painel, fechar);
     const foco = painel.querySelector('[data-foco]') || painel.querySelector('input:not([type="hidden"]):not([disabled]), select, textarea');
-    if (foco) setTimeout(() => foco.focus(), 40);
+    // No celular não foca sozinho: abriria o teclado (e o iPhone dava zoom, deslocando a janela)
+    const toque = window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
+    if (foco && !toque) setTimeout(() => foco.focus(), 40);
     return { painel, fechar };
   };
 
